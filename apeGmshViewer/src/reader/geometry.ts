@@ -360,29 +360,9 @@ function checkOffsets(where: string, offsets: Int32Array, rows: number, total: n
 // Pairing with the model
 // ---------------------------------------------------------------------------
 
-export type GeometryPairing = { paired: true } | { paired: false; reason: string };
-
-/**
- * Whether `geometry` is this model's geometry: both carry `/meta/session_id`
- * and the two are equal. Otherwise the reason, for the stale-geometry notice;
- * such a sibling must not be drawn as this model's geometry.
- */
-export function pairGeometry(modelMeta: Record<string, Param | Param[]>, geometry: GeometryZone): GeometryPairing {
-  return pairSessions(modelMeta["session_id"], geometry.sessionId, geometry.path);
-}
-
-/** The pairing rule on the two ids alone (the store keeps the ids, not the files). */
-export function pairSessions(modelSid: unknown, geometrySid: string | null, geometryPath: string): GeometryPairing {
-  if (modelSid === undefined || modelSid === null) {
-    return { paired: false, reason: "the model file has no session_id (written before apeGmsh stamped one), so no geometry pairs with it" };
-  }
-  if (typeof modelSid !== "string") return { paired: false, reason: "the model file's session_id is not a string" };
-  if (geometrySid === null) return { paired: false, reason: `${geometryPath} has no session_id` };
-  if (geometrySid !== modelSid) {
-    return {
-      paired: false,
-      reason: `${geometryPath} is stale or foreign: it was written by session ${geometrySid}, the model by session ${modelSid}`,
-    };
-  }
-  return { paired: true };
-}
+// Whether a `GeometryZone` is its model's geometry is the rule on the two ids,
+// src/schema/geometry.ts `pairSessions` (VR3-f, #3191): the state applies it
+// to the ids the store keeps (state/selectors.ts `geometryPairing`), and a
+// sibling it refuses must not be drawn as this model's geometry. This path
+// keeps every name.
+export { pairSessions, type GeometryPairing } from "../schema/geometry.ts";

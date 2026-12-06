@@ -124,6 +124,17 @@ Reached through `ops.element.*`, and also indirectly:
 `g.constraints.kinematic_coupling` / `distributing_coupling` (RBE2 / RBE3)
 all emit elements from this list.
 
+`g.reinforce(..., yield_pen=(eps_y, eps_su))` and
+`g.rebar.place(..., yield_pen=...)` add `-yieldPen epsY epsSu -barNodes n1
+[n2]` to every bonded `LadrunoEmbeddedRebar` tie: the fork reduces the bond
+by the MC2010 yield-penetration factor Ω_y, from the axial strain of the bar
+segments that meet at the tie. `-barNodes` names the tie's neighbours along
+the bar, which apeGmsh takes from the bar mesh. Pass `g.rebar.place` a
+mapping keyed by bar designation when bar sizes differ. The tie's
+`yieldPenetration` response records `[bar strain, max bar strain, Ω_y]`.
+It needs jaabell/OpenSees `ladruño` build `9696035a4` or later; an older
+build stops at `unknown option '-yieldPen'`.
+
 `LadrunoMembrane`'s `diaphragm_nodes=` (`-diaphragmNodes`) and `f11=` /
 `f22=` / `f12=` (`-f11` / `-f22` / `-f12`) need fork build `c83ee812e` or
 later. From that build on, every node of the panel (outer loop, holes,
@@ -237,6 +248,12 @@ same `1334d1e24` commit changed the defaults (bilinear tension law, `Gc` read
 as a compressive fracture energy), so a deck that sets none of them means
 different things on either side of it; pin `tension_law` when that matters.
 
+`LadrunoBondSlip`'s `cyclic=`, `cyc_fric=`, `cyc_E0=`, `implex=` and
+`cap_tangent=` (`-cyclic`, `-cycFric`, `-cycE0`, `-implex`, `-capTangent`)
+need a jaabell/OpenSees `ladruño` build at or after `74657f85e`; the
+nmorabowen/OpenSees `ladruno` line does not carry them. An older build
+refuses the material (`unknown option`) rather than ignoring them.
+
 `LadrunoRCConcrete` / `LadrunoRCFiniteStrain`'s `beta_c=` and `cracked_nu=`
 (`-betaC` / `-crackedNu`) are **not on any build of the fork's `ladruno`
 branch yet**. Fork PR #873 was closed unmerged, and fork PR #877 re-lands
@@ -247,6 +264,20 @@ therefore refuses them. `ops.tcl(...)` / `ops.py(...)` emit them with a
 `None` until #877 merges. The `vc` tension-stiffening coefficient that
 `tens_stiff_c=None` leaves to the build is **500** on the `ladruno` branch.
 #877 changes it to 200, so pass `tens_stiff_c` explicitly to pin the curve.
+
+`ASDConcrete3D`'s `implex_report="explicit"` (`-implexReport explicit`)
+needs a jaabell/OpenSees `ladruño` build at or after `88624901a`; the
+nmorabowen/OpenSees `ladruno` line does not carry it. Under
+`-implex` it makes the material report the explicit stress the global
+solution is in equilibrium with, so reactions and recorders after commit sum
+to the applied loads; the default `"implicit"` keeps the upstream behaviour.
+It requires `implex=True`. The ASDConcrete3D parser ignores an unknown
+option, so a build without the flag runs the implicit report with no error.
+A bound module cannot show it carries the flag (that line has no
+`ladrunoBuild()`), so the in-process run refuses it, and `ops.tcl(...)` /
+`ops.py(...)` emit it with an `ASDImplexReportBuildWarning` naming the floor,
+`ASD_IMPLEX_REPORT_MIN_BUILD`. Check the commit in the OpenSees startup
+banner before running the deck.
 
 The vanilla `DruckerPrager` runs on any build, but its tension-cutoff
 return map is only correct from fork build `61b3efa04` on (fork ADR-95).
@@ -334,6 +365,7 @@ It needs a fork release that carries `mpm` (`ladruno-v20261114`, build
 | `ops.mpm.safety(s)` | `mpm safety <s>` | |
 | `ops.mpm.units(L, F, T, system=)` | `mpm units <L> <F> <T> [-system ..]` | without it the particle set takes the bridge's `units=`; each symbol, and `system`, is one word |
 | `ops.mpm.output(path, ...)` | `mpm output <path> ...` | the particle results, a `.ladruno` file |
+| `ops.mpm.stage(material, stage)` | `mpm stage <matTag> <s>` | stages every particle of `material` for the analyses declared after it: `DruckerPrager` 0 / 1 / 2, `LadrunoSANISAND` 0 / 1 (class-wide: it stages every SANISAND particle); a stage needs an `analyze` of at least one step after it and a body that uses the material. A `LadrunoSANISAND` body is refused, because the fork runs SANISAND particles in mode F on a B-spline grid only and `grid` admits gimp and linear |
 | `ops.mpm.analyze(steps, dt)` | `mpm analyze <n> <dt>` | |
 
 MPM is **deck-only**. `ops.tcl(path)` and `ops.py(path)` seed the bodies

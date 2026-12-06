@@ -5,17 +5,18 @@ import { memoryNotice } from "./memory.ts";
 import { toolNotices } from "./tools.ts";
 import type { Chain, ChainNode, Field } from "../chain/resolve.ts";
 import { judgeDraft } from "../combination/author.ts";
-import { CombinationRefused, CombinationTable, isSigned } from "../combination/evaluate.ts";
-import { REASONS, type Refusal as RuleRefusal } from "../reader/userRules.ts";
+import { CombinationRefused, CombinationTable, isSigned, unsignedShapeRefusal } from "../combination/evaluate.ts";
+import type { Refusal as RuleRefusal } from "../reader/userRules.ts";
+import { REASONS } from "../schema/combinations.ts";
 import type { OpsFamily, Param } from "../model/types.ts";
 import { declOfTag } from "./declTags.ts";
 import { elementFields, elementLinks, type Lookup } from "./decls.ts";
-import { pairSessions } from "../reader/geometry.ts";
-import { PROVENANCE_ORIGIN_FROM } from "../reader/provenance.ts";
+import { pairSessions } from "../schema/geometry.ts";
+import { PROVENANCE_ORIGIN_FROM } from "../schema/provenance.ts";
 import { roleColouring } from "./roles.ts";
 import { solidShapeOf } from "./slice.ts";
-import { activationNotice, activationOf, type Activation } from "./activation.ts";
-import { pairingNotice, pairResults, particleNotices, type ResultsPairing } from "./results.ts";
+import { activationNotice, activationNow, resultsPairing, type Activation } from "./activation.ts";
+import { pairingNotice, particleNotices } from "./results.ts";
 // ADR 0134 D5 (owner D7 on #2992): the particles' colour scale, which panels/particleScale.ts draws.
 export { PLAY_SPEEDS, playMove, type PlayClock, type PlaySpeed } from "./playback.ts";
 export { particleScaleOf, type ParticleScale } from "./results.ts";
@@ -100,31 +101,7 @@ import {
 
 export type { Clim, ElementComponent, ElementField, FieldComponent, NodalField } from "./contour.ts";
 export { GHOST_OPACITY, scaleLabel } from "./deform.ts";
-export {
-  bandOf,
-  cmapLabel,
-  CMAP_NAMES,
-  CMAPS,
-  customCmapId,
-  customCmapProblem,
-  fmtValue,
-  isBuiltinCmap,
-  isContourCmap,
-  isLevels,
-  MAGNITUDE,
-  MAX_CMAP_NAME,
-  MAX_LEVELS,
-  MAX_STOPS,
-  NO_DATA_RGB,
-  parseCustomCmap,
-  rampCss,
-  rampParts,
-  RANGE_MODES,
-  sampleCmap,
-  stopsOf,
-  withLevels,
-  type Stops,
-} from "./contour.ts";
+export { bandOf, cmapLabel, CMAP_NAMES, CMAPS, customCmapId, customCmapProblem, fmtValue, isBuiltinCmap, isContourCmap, isLevels, MAGNITUDE, MAX_CMAP_NAME, MAX_LEVELS, MAX_STOPS, NO_DATA_RGB, parseCustomCmap, rampCss, rampParts, RANGE_MODES, sampleCmap, stopsOf, withLevels, type Stops } from "./contour.ts";
 // VF2-d (#2956): the one range rule the legend's scale and the command palette both offer.
 export { rangeKindOf, rangeOptionsOf, type RangeKind, type RangeOption } from "./contour.ts";
 export { NODE_SIZE_MAX, NODE_SIZE_MIN } from "./nodes.ts";
@@ -194,6 +171,8 @@ export {
   type BuildBeamChainPlotOptions,
 } from "./lineDiagramChainSvg.ts";
 
+// VR1-c (#3162): these live in state/activation.ts, so state/loads.ts reads the same ones; panels keep importing them from here.
+export { activationNow, inactiveElements, resultsPairing } from "./activation.ts";
 export type { Activation } from "./activation.ts";
 export { MATERIAL_TEST_ND_MODES, MATERIAL_TEST_ND_VIEWS, materialTestAxesOf, materialTestFormFor, materialTestOverridesOf, materialTestOverrideText, materialTestProtocolOf, materialTestProtocolText, materialTestStepsOf } from "./materialTestForm.ts";
 export type { ResultsPairing } from "./results.ts";
@@ -1106,17 +1085,6 @@ export function deformNotice(s: State): string | null {
 
 // -- V4b: results pairing, the time axis and stage activation ---------------------
 
-/** Whether the read results file pairs with the loaded model by content (state/results.ts). */
-export function resultsPairing(s: State): ResultsPairing {
-  const m = s.artifacts.model;
-  const ops = m?.zones["opensees"];
-  const zone = ops?.status === "ready";
-  // No decls group in a ready opensees zone reads as "absent" (h5-schema.md): the joins are not recorded.
-  const programDecl = zone ? (s.definitions?.decls ? (s.definitions.decls.programDecl ?? "absent") : "absent") : null;
-  const program = zone ? (s.definitions?.program ?? null) : null;
-  return pairResults(m?.status === "ready" ? { lineage: s.lineage, openseesVersion: zone ? ops.version : null, programDecl, program } : null, s.results);
-}
-
 /**
  * Whether the phase bar carries the results scrubber (results are on the axis).
  * Then it takes its own row under the header, and the banner moves below it
@@ -1159,59 +1127,6 @@ export function timelineOf(s: State): Timeline | null {
   };
 }
 
-let activationMemo: { key: readonly unknown[]; value: { activation: Activation; stageName: string } | null } | null = null;
-
-/** The stage activation of the results stage on screen (state/activation.ts), or null off the results phases. */
-export function activationNow(s: State): { activation: Activation; stageName: string } | null {
-  const at = s.phase.at;
-  if (at?.kind !== "results" || !s.results) return null;
-  const st = s.results.stages[at.stage];
-  if (!st) return null;
-  // A fem_hash pairing proves the mesh, not the program: joining /sequence
-  // stage names to these results would be a guess, so it is not made.
-  const p = resultsPairing(s);
-  const byFem = p.state === "paired" && p.by === "fem_hash";
-  // W4d #2843: matched by the program name; `stageName` is the label shown (a display name may differ).
-  const key = [s.sequence, s.stageElements, s.definitions, st.programName, st.name, byFem];
-  if (activationMemo && activationMemo.key.every((k, i) => k === key[i])) return activationMemo.value;
-  // An unstaged model has no activation to bind, so its pairing does not matter (#1754).
-  const own = activationOf(s.sequence, s.stageElements, s.definitions, st.programName);
-  const activation: Activation =
-    byFem && own.state !== "unstaged"
-      ? {
-          state: "unbound",
-          reason: "the results pair with this model by fem_hash only (the mesh matches; they carry no model_hash), so they are not tied to this model's /sequence program",
-        }
-      : own;
-  const value = { activation, stageName: st.name };
-  activationMemo = { key, value };
-  return value;
-}
-
-let inactiveMemo: { key: readonly unknown[]; value: { mask: Uint8Array; hidden: number; inactive: number } } | null = null;
-
-/**
- * The elements a `filtered` activation hides, as a mask over `mesh.elements`
- * (1 = not drawn); `hidden` counts the drawn elements it masks and
- * `inactive` the elements the stage does not have (a solid's interior
- * elements draw no face, so `hidden` can be the smaller). Null when the
- * phase shown has no `filtered` activation. The viewport draws through
- * renderer/visible.ts with it, the one visibility path.
- */
-export function inactiveElements(s: State): { mask: Uint8Array; hidden: number; inactive: number } | null {
-  const a = activationNow(s);
-  if (!a || a.activation.state !== "filtered" || !s.mesh) return null;
-  const key = [a.activation, s.mesh, s.decls];
-  if (inactiveMemo && inactiveMemo.key.every((k, i) => k === key[i])) return inactiveMemo.value;
-  const tags = a.activation.inactiveTags;
-  const mask = new Uint8Array(s.mesh.elements.length);
-  s.mesh.elements.forEach((p, i) => {
-    for (const m of s.decls[p]?.element?.metas ?? []) if (tags.has(m.tag)) mask[i] = 1;
-  });
-  const value = { mask, hidden: mask.reduce((n, v) => n + v, 0), inactive: tags.size };
-  inactiveMemo = { key, value };
-  return value;
-}
 
 /**
  * The jump to a recorded source. A source with no digest (a pseudo-file, or a
@@ -1743,8 +1658,8 @@ export function draftKeyOf(s: State, draft: CombinationDraft): string | null {
   return JSON.stringify([u.path, u.token ?? null, draft]);
 }
 
-/** VU9b: what the authoring panel offers (reader/userRules.ts: the rules, the envelopes and the term kinds A3 names). */
-export { RULES as COMBINATION_RULES, ENVELOPES as COMBINATION_ENVELOPES, KINDS as TERM_KINDS } from "../reader/userRules.ts";
+/** VU9b: what the authoring panel offers (schema/combinations.ts: the rules, the envelopes and the term kinds A3 names). */
+export { RULES as COMBINATION_RULES, ENVELOPES as COMBINATION_ENVELOPES, KINDS as TERM_KINDS } from "../schema/combinations.ts";
 
 /** VU9b: an empty draft, a linear combination of one stage term at the last step. */
 export const EMPTY_DRAFT: CombinationDraft = { name: "", rule: "linear", envelope: "", fraction: null, damping: null, terms: [{ kind: "stage", source: "", step: -1, mode: 0, factor: 1 }] };
@@ -1873,10 +1788,8 @@ function combinationContour(s: State, name: string): ContourView {
 function combinationDeform(s: State, name: string): { ok: false; state: "unavailable" | "refused"; reason: string } {
   const sign = combinationSign(s, name);
   if (sign.signed === null) return { ok: false, state: "unavailable", reason: sign.why };
-  if (!sign.signed) {
-    const rule = combinationTableOf(s)!.row(name, name).rule;
-    return { ok: false, state: "refused", reason: `User Combination ${quoted(name)} (${rule}) is unsigned, so it is shown as a contour only, never as a deformed shape (ADR 0130 D4, A3)` };
-  }
+  const refusal = unsignedShapeRefusal(name, combinationTableOf(s)!.row(name, name).rule, sign.signed);
+  if (refusal !== null) return { ok: false, state: "refused", reason: refusal };
   return { ok: false, state: "unavailable", reason: `User Combination ${quoted(name)} is signed; this app draws the deformed shape of a results step only` };
 }
 

@@ -3,11 +3,20 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+import * as selectors from "../src/state/selectors.ts";
+import * as schemaCombinations from "../src/schema/combinations.ts";
+import * as readerRules from "../src/reader/userRules.ts";
+import * as schemaGeometry from "../src/schema/geometry.ts";
+import * as readerGeometry from "../src/reader/geometry.ts";
+import * as schemaProvenance from "../src/schema/provenance.ts";
+import * as readerProvenance from "../src/reader/provenance.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const depcruise = join(app, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
@@ -53,7 +62,7 @@ test("dependency-cruiser fails on each planted import outside the panel allow-li
     assert.match(r.out, new RegExp(`panel-allow-list: src/panels/planted.ts → ${target.replace(/[.]/g, "\\.")}`), spec);
   }
   assert.doesNotMatch(r.out, /src\/state\/store\.ts|src\/ui\/dom\.ts/, "allowed imports are not reported");
-  assert.match(r.out, new RegExp(`${PLANTED.length} dependency violations`));
+  assert.equal(r.out.match(/error panel-allow-list:/g)?.length, PLANTED.length);
 });
 
 test("dependency-cruiser fails on a ui/ module that re-exports what a panel may not reach", () => {
@@ -76,7 +85,8 @@ test("dependency-cruiser fails on a ui/ module that re-exports what a panel may 
   assert.match(r.out, /ui-allow-list: src\/ui\/leak\.ts → src\/effects\.ts/);
   assert.match(r.out, /ui-allow-list: src\/ui\/leak\.ts → src\/state\/blobs\.ts/);
   assert.doesNotMatch(r.out, /leak\.ts → src\/state\/types\.ts|leak\.ts → src\/ui\/dom\.ts/);
-  assert.match(r.out, /2 dependency violations/);
+  assert.equal(r.out.match(/error ui-allow-list:/g)?.length, 2);
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/launder\.ts → src\/reader\/userFile\.ts/, "the laundering panel also reaches the reader through the leak");
 });
 
 test("dependency-cruiser fails when main reads a model outside the loader process (ADR 0137 D2, #3058)", () => {
@@ -106,4 +116,135 @@ test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 
   assert.match(r.out, /tool-isolation: src\/tools\/planted\.ts → src\/state\/store\.ts/);
   assert.match(r.out, /tool-isolation: src\/tools\/planted\.ts → src\/effects\.ts/);
   assert.doesNotMatch(r.out, /planted\.ts → src\/tools\/step\.ts/, "a tool may import another tools/ module");
+});
+
+function plant(prefix: string, files: Record<string, string>, appends: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
+  for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+  for (const [rel, text] of Object.entries(appends)) appendFileSync(join(dir, rel), text);
+  return dir;
+}
+
+test("dependency-cruiser fails on every reader -> state value edge, passes reader -> schema/mesh, and exempts import type (VR0 A2, VR3-e)", () => {
+  const dir = plant(
+    "agv-lint-r2s-",
+    {
+      "src/reader/planted.ts":
+        'import { Store } from "../state/store.ts";\nimport type { State } from "../state/types.ts";\nimport { UNIT_SYSTEMS } from "../schema/units.ts";\nimport { sectionProfileOf } from "../mesh/sectionProfile.ts";\nexport const x = [Store, null as unknown as State, UNIT_SYSTEMS, sectionProfileOf];\n',
+    },
+    // An edge VR3-e removed: READER_TO_STATE is empty, so it fails again.
+    { "src/reader/read.ts": '\nimport { SIDE_CHANNEL_DECL_VERBS as PLANTED_VERBS } from "../state/results.ts";\nexport const plantedVerbs = PLANTED_VERBS;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/store\.ts/);
+  assert.match(r.out, /no-reader-to-state: src\/reader\/read\.ts → src\/state\/results\.ts/, "a removed edge may not come back");
+  assert.doesNotMatch(r.out, /no-reader-to-state: src\/reader\/planted\.ts → src\/state\/types\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /src\/reader\/planted\.ts → src\/(schema|mesh)\//, "the reader reads src/schema/ and src/mesh/");
+});
+
+test("dependency-cruiser fails on every state -> reader value edge, passes state -> schema/mesh, and exempts import type (VR0 A3, VR3-e, VR3-f)", () => {
+  const dir = plant(
+    "agv-lint-s2r-",
+    {
+      "src/state/planted.ts":
+        'import { openModel } from "../reader/node.ts";\nimport type { Refusal } from "../reader/userRules.ts";\nimport { sourceOfRow } from "../schema/provenance.ts";\nimport { equivalentRectProfile } from "../mesh/equivalentSection.ts";\nexport const x = [openModel, null as unknown as Refusal, sourceOfRow, equivalentRectProfile];\n',
+    },
+    {
+      // An edge VR3-e removed: load.ts is no longer listed.
+      "src/state/load.ts": '\nimport { sourceOfRow as plantedSource } from "../reader/provenance.ts";\nexport const plantedSourceOfRow = plantedSource;\n',
+      // Edges VR3-f removed: STATE_TO_READER is empty, so selectors.ts is no exception.
+      "src/state/selectors.ts":
+        '\nimport { pairSessions as plantedPair } from "../reader/geometry.ts";\nimport { PROVENANCE_ORIGIN_FROM as plantedFrom } from "../reader/provenance.ts";\nexport const plantedPairing = [plantedPair, plantedFrom];\n',
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/node\.ts/);
+  assert.match(r.out, /no-state-to-reader: src\/state\/load\.ts → src\/reader\/provenance\.ts/, "a removed edge may not come back");
+  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/geometry\.ts/, "a VR3-f edge may not come back");
+  assert.match(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/provenance\.ts/, "a VR3-f edge may not come back");
+  // PANEL_REACHES_READER lost geometry and provenance with those edges.
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/geometry\.ts/, "a panel may not reach reader/geometry.ts again");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/planted\.ts → src\/reader\/userRules\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /no-state-to-reader: src\/state\/selectors\.ts → src\/reader\/userRules\.ts/, "selectors.ts keeps an import type of reader/userRules.ts");
+  assert.doesNotMatch(r.out, /src\/state\/(planted|selectors)\.ts → src\/(schema|mesh)\//, "the state reads src/schema/ and src/mesh/");
+});
+
+test("both layer maps are empty: one no-state-to-reader and one no-reader-to-state rule, so no file is pinned (VR3-e, VR3-f)", () => {
+  // edgeRatchet adds one rule per pinned file on top of the catch-all, so a
+  // pin that comes back (any file, any target) shows here as a second rule.
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string }[] };
+  const count = (name: string) => config.forbidden.filter((r) => r.name === name).length;
+  assert.equal(count("no-state-to-reader"), 1, "STATE_TO_READER is {}");
+  assert.equal(count("no-reader-to-state"), 1, "READER_TO_STATE is {}");
+});
+
+test("each value VR3-f moved has one definition in src/schema/; the reader and the selectors hand back that object (VR3-f)", () => {
+  assert.equal(selectors.COMBINATION_RULES, schemaCombinations.RULES);
+  assert.equal(selectors.COMBINATION_ENVELOPES, schemaCombinations.ENVELOPES);
+  assert.equal(selectors.TERM_KINDS, schemaCombinations.KINDS);
+  for (const k of Object.keys(schemaCombinations)) assert.equal((readerRules as Record<string, unknown>)[k], (schemaCombinations as Record<string, unknown>)[k], k);
+  for (const k of Object.keys(schemaGeometry)) assert.equal((readerGeometry as Record<string, unknown>)[k], (schemaGeometry as Record<string, unknown>)[k], k);
+  assert.equal(readerProvenance.PROVENANCE_ORIGIN_FROM, schemaProvenance.PROVENANCE_ORIGIN_FROM);
+  assert.deepEqual(Object.keys(schemaCombinations).sort(), ["ENVELOPES", "KINDS", "REASONS", "RULES"]);
+  assert.deepEqual(Object.keys(schemaGeometry), ["pairSessions"]);
+});
+
+test("dependency-cruiser fails when a main file other than the two writers imports h5wasm (VR0 A5, VR3-c)", () => {
+  const plantedH5 = '\nimport * as plantedH5 from "h5wasm/node";\nexport const plantedMainH5 = plantedH5;\n';
+  const dir = plant(
+    "agv-lint-h5-",
+    {
+      "src/main/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+      "src/main/loader/planted.ts": 'import * as h5wasm from "h5wasm/node";\nexport const x = h5wasm;\n',
+    },
+    // VR3-c unpinned main.ts, zones.ts and modes/measure.ts: their reads are loader ops now.
+    { "src/main/main.ts": plantedH5, "src/main/zones.ts": plantedH5, "src/main/modes/measure.ts": plantedH5 },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  for (const f of ["planted", "main", "zones", "modes/measure"]) assert.match(r.out, new RegExp(`h5-off-main: src/main/${f}\\.ts → h5wasm/node`), `${f}.ts is not pinned`);
+  assert.doesNotMatch(r.out, /loader\/planted\.ts/, "the loader may import h5wasm");
+  assert.doesNotMatch(r.out, /h5-off-main: src\/main\/(combinations|workspace)\.ts/, "the two writers are pinned");
+  const config = createRequire(import.meta.url)(join(app, ".dependency-cruiser.cjs")) as { forbidden: { name: string; from: { pathNot?: string[] } }[] };
+  const pinned = config.forbidden.find((x) => x.name === "h5-off-main")!.from.pathNot!.filter((p) => p !== "^src/main/loader/");
+  // `exact()` in the config writes "\." in a JS string, which is ".": the pins match as written here.
+  assert.deepEqual(pinned, ["^src/main/combinations.ts$", "^src/main/workspace.ts$"], "H5_IN_MAIN is the two writers (VR3-c)");
+});
+
+test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c)", () => {
+  const dir = plant(
+    "agv-lint-main-reads-",
+    { "src/main/modes/planted.ts": 'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
+    {
+      "src/main/main.ts":
+        '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\n' +
+        'import { readGeometry as plantedGeometry } from "../reader/geometry.ts";\nimport { readWorkspaceFile as plantedWorkspace } from "../reader/workspace.ts";\n' +
+        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace];\n",
+    },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  // Review finding 4: any reader module, not a list of them (geometry, workspace were missed).
+  for (const target of ["reader/userFile", "reader/userSpectra", "reader/h5open", "reader/geometry", "reader/workspace"]) assert.match(r.out, new RegExp(`main-reads-in-loader: src/main/main\\.ts → src/${target}\\.ts`), target);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/reader\/variants\.ts/, "variants.ts reads a JSON manifest, no HDF5");
+  assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/loader\/zones\.ts/);
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 6);
+});
+
+test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {
+  const dir = plant(
+    "agv-lint-reach-",
+    { "src/reader/planted.ts": "export const plantedReader = 1;\n" },
+    { "src/state/selectors.ts": '\nimport { plantedReader } from "../reader/planted.ts";\nexport const plantedViaSelectors = plantedReader;\n' },
+  );
+  const r = cruise(dir);
+  assert.notEqual(r.status, 0);
+  assert.match(r.out, /panels-not-reaching-reader: src\/panels\/\S+ → src\/reader\/planted\.ts/);
+  assert.match(r.out, /src\/state\/selectors\.ts →/, "the report names the path through the selectors");
 });
