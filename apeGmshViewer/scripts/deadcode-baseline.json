@@ -3,8 +3,8 @@
   "counts": {
     "unreachable": 1,
     "zeroRef": 0,
-    "testOnly": 4,
-    "testHook": 4
+    "testOnly": 7,
+    "testHook": 7
   },
   "names": {
     "unreachable": [
@@ -15,13 +15,19 @@
       "src/combination/evaluate.ts:readState",
       "src/combination/userSource.ts:userResultSource",
       "src/reader/userFile.ts:readEntityValues",
-      "src/state/selectors.ts:windowContentOf"
+      "src/schema/results.ts:SIDE_CHANNEL_DECL_FROM",
+      "src/schema/results.ts:SIDE_CHANNEL_HASH_CAUSE",
+      "src/state/loads.ts:evaluatePatternSeriesFactor",
+      "src/state/spotlightLedger.ts:SPOTLIGHT_EVENT_LEDGER"
     ],
     "testHook": [
       "src/reader/h5open.ts:openHandlesOn",
       "src/renderer/colormapTexture.ts:shownAt",
       "src/renderer/loads.ts:screenArrow",
-      "src/renderer/nodes.ts:nodeClipZ"
+      "src/renderer/nodes.ts:nodeClipZ",
+      "src/state/lineDiagram3D.ts:getLineDiagram3DBuildCount",
+      "src/state/lineDiagram3D.ts:resetLineDiagram3DBuildCount",
+      "src/state/loadArrows.ts:expandArrows"
     ]
   }
 }

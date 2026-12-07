@@ -38,6 +38,7 @@ import type {
 import { SIDE_CHANNEL_DECL_VERBS } from "../schema/results.ts";
 import { flattenNumericRows } from "../mesh/sectionProfile.ts";
 import { openH5, type H5FS } from "./h5open.ts";
+import { has } from "./h5util.ts";
 import { runOfTag } from "../model/tagRuns.ts";
 
 // The frame-member geometry is src/mesh/sectionProfile.ts (VR3-e, #3190); this path keeps its names.
@@ -832,7 +833,10 @@ class Reader {
     if (first.length !== kind.length || count.length !== kind.length || decl.length !== kind.length) {
       throw new SchemaError(`${t.path}: kind, first, count and decl lengths differ`);
     }
-    kind.forEach((k, i) => tags.push({ kind: k, first: first[i]!, count: count[i]!, decl: inRange(decl[i]!, `${t.path}/decl[${i}]`) }));
+    kind.forEach((k, i) => {
+      const [a, c] = indexRun(first, count, i, t.path);
+      tags.push({ kind: k, first: a, count: c, decl: inRange(decl[i]!, `${t.path}/decl[${i}]`) });
+    });
 
     // `rows/<store>` holds one declaration row per record of `/opensees/<store>`:
     // as many as the store has (a dataset's rows, a group's children, the
@@ -901,8 +905,8 @@ class Reader {
         throw new SchemaError(`${r.path}: first and count have ${first.length} and ${count.length} rows, not ${P}`);
       }
       return Array.from({ length: P }, (_, i) => {
-        const a = first[i]!, c = count[i]!;
-        if (!Number.isInteger(a) || !Number.isInteger(c) || a < 0 || c < 0 || a + c > key.length) {
+        const [a, c] = indexRun(first, count, i, r.path);
+        if (a < 0 || a + c > key.length) {
           throw new SchemaError(`${r.path} row ${i} runs ${a}..${a + c}, outside its ${key.length} keys`);
         }
         const run = key.slice(a, a + c);
@@ -1221,20 +1225,6 @@ function joinPath(parent: string, name: string): string {
   return parent === "/" ? `/${name}` : `${parent}/${name}`;
 }
 
-/**
- * The names each open group lists, read once: `group` and `dataset` ask per
- * child, and listing the group for each is quadratic in its children (#2835).
- * The file is open read-only, so a group's listing cannot change.
- */
-const listed = new WeakMap<H5Group, ReadonlySet<string>>();
-
-/** Whether `g` lists `name`. A listing, not `g.get`, which reads a broken link as absent (#424). */
-function has(g: H5Group, name: string): boolean {
-  let names = listed.get(g);
-  if (!names) listed.set(g, names = new Set(g.keys()));
-  return names.has(name);
-}
-
 function num(v: Param | Param[] | undefined, where: string): number {
   if (typeof v !== "number") throw new SchemaError(`${where} is not a number`);
   return v;
@@ -1261,6 +1251,20 @@ function numbers(ds: H5Dataset): Float64Array {
   if (v instanceof Float64Array) return v;
   if (ArrayBuffer.isView(v)) return Float64Array.from(v as unknown as ArrayLike<number | bigint>, Number);
   throw new SchemaError(`${ds.path} is not a numeric dataset`);
+}
+
+/**
+ * Row `i` of an index run's `first` and `count` columns (`decls/tags`,
+ * `decl_params/*_ref`), refused unless `first` is a finite integer and `count`
+ * a finite non-negative integer (#3319). The writer stores both as int64
+ * (`_h5_decls.py`), so anything else is a broken file, which would otherwise
+ * reach `runOfTag`'s search and the run arithmetic as a silently wrong lookup.
+ */
+function indexRun(first: Float64Array, count: Float64Array, i: number, path: string): [number, number] {
+  const a = first[i]!, c = count[i]!;
+  if (!Number.isInteger(a)) throw new SchemaError(`${path}/first[${i}] is ${a}, not an integer`);
+  if (!Number.isInteger(c) || c < 0) throw new SchemaError(`${path}/count[${i}] is ${c}, not a non-negative integer`);
+  return [a, c];
 }
 
 function strings(ds: H5Dataset): string[] {
