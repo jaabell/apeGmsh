@@ -318,6 +318,20 @@ def infer_node_ndf(
         first_tag.setdefault(cls_name, int(fanout.conn[0][0]))
         blocks.extend(_conn_width_blocks(fanout.conn))
 
+    # ADR 0067 B1b: the cage's auto-emitted beam bars are not Element
+    # specs, so their cells join here as the dispBeamColumn they emit as
+    # (6 dof in 3-D). A node a solid also touches then fails the strict
+    # gate below, as a hand-written beam on a brick node would.
+    from .constraints_plan import rebar_element_records
+    beam_cells = [
+        cell for rec in rebar_element_records(fem)
+        if rec.element == "beam" for cell in rec.connectivity
+    ]
+    if beam_cells:
+        block = np.asarray(beam_cells, dtype=np.int64).reshape(-1, 2)
+        class_blocks.setdefault("dispBeamColumn", []).append(block)
+        first_tag.setdefault("dispBeamColumn", int(block[0][0]))
+
     # One registry probe + one unique-node pass per class.
     structural: list[tuple[str, "frozenset[int]", int, np.ndarray]] = []
     for cls, blocks in class_blocks.items():

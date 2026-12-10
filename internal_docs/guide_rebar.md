@@ -284,5 +284,6 @@ a contact bundle); a curved polyline is offset rigidly by its chord frame
   either way — OpenSees has no curved line element).
 - Composed-`Part` rebar libraries are not yet persisted through `model.h5`
   (the embedded-tie record is H5-dropped today); author cages in the same
-  session as the host. `element="beam"` (dowel-action) rebar on a
-  curved/hooked bar is gated on the ADR-0010 orientation fan-out.
+  session as the host. `element="beam"` (dowel-action) rebar
+  auto-emits only for straight embedded bars along a global axis (B1b);
+  on a curved/hooked bar it is gated on the ADR-0010 orientation fan-out.

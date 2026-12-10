@@ -177,6 +177,7 @@ def models() -> dict[str, Callable[[], apeSees]]:
         synthesised_elements, element_tags="sequential")
     out["synthesised_elements_fem_ids/flat"] = partial(
         synthesised_elements, element_tags="fem")
+    out["rebar_beam_bars/flat"] = rebar_beam_bars
     return out
 
 
@@ -296,6 +297,71 @@ def synthesised_elements(*, element_tags: str) -> apeSees:
     ops = apeSees(synthesised_elements_fem(), element_tags=element_tags)
     ops.model(ndm=3, ndf=3)
     mat = ops.uniaxialMaterial.ElasticMaterial(E=1.0e6)
+    ops.element.Truss(pg="Bars", A=0.01, material=mat)
+    return ops
+
+
+def rebar_beam_bars_fem() -> Any:
+    """Two g.rebar beam bars (ADR 0067 B1b) beside a plain truss.
+
+    ``Bars`` is one truss (nodes 1-2). The beam bars are records only, as
+    ``g.rebar.place(element="beam")`` leaves them: ``V`` runs along Z over
+    nodes 3-5 and ``H`` along X over nodes 6-7, so their emit writes one
+    fiber section and rule and two transforms, all planned by the
+    ``rebar_beams`` family.
+    """
+    from apeGmsh._kernel.records._rebar import RebarElementRecord
+    from apeGmsh.mesh._element_types import ElementGroup, make_type_info
+    from apeGmsh.mesh._group_set import LabelSet, PhysicalGroupSet
+    from apeGmsh.mesh.FEMData import (
+        ElementComposite,
+        FEMData,
+        MeshInfo,
+        NodeComposite,
+    )
+
+    coords = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+        [0.5, 0.5, 0.0], [0.5, 0.5, 0.5], [0.5, 0.5, 1.0],
+        [0.0, 0.2, 0.3], [1.0, 0.2, 0.3],
+    ], dtype=np.float64)
+    node_ids = np.arange(1, len(coords) + 1, dtype=np.int64)
+    conn = np.array([[1, 2]], dtype=np.int64)
+    eids = np.array([1], dtype=np.int64)
+    line = make_type_info(
+        code=1, gmsh_name="Line 2", dim=1, order=1, npe=2, count=1)
+    pg = {(1, 100): {
+        "name": "Bars",
+        "node_ids": np.array([1, 2], dtype=np.int64),
+        "node_coords": coords[:2],
+        "element_ids": eids,
+    }}
+    bar = dict(material="steel", area=1.0e-4, GJ=10.0)
+    nodes = NodeComposite(
+        node_ids=node_ids, node_coords=coords,
+        physical=PhysicalGroupSet(pg), labels=LabelSet({}),
+    )
+    elements = ElementComposite(
+        groups={1: ElementGroup(element_type=line, ids=eids,
+                                connectivity=conn)},
+        physical=PhysicalGroupSet(pg), labels=LabelSet({}),
+        rebar_elements=[
+            RebarElementRecord(pg="V", element="beam",
+                               connectivity=((3, 4), (4, 5)), **bar),
+            RebarElementRecord(pg="H", element="beam",
+                               connectivity=((6, 7),), **bar),
+        ],
+    )
+    info = MeshInfo(n_nodes=len(node_ids), n_elems=1, bandwidth=1,
+                    types=[line])
+    return FEMData(nodes=nodes, elements=elements, info=info)
+
+
+def rebar_beam_bars() -> apeSees:
+    """:func:`rebar_beam_bars_fem` with its truss and bar steel declared."""
+    ops = apeSees(rebar_beam_bars_fem())
+    ops.model(ndm=3, ndf=6)
+    mat = ops.uniaxialMaterial.ElasticMaterial(E=2.0e11, name="steel")
     ops.element.Truss(pg="Bars", A=0.01, material=mat)
     return ops
 

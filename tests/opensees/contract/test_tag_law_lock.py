@@ -130,6 +130,7 @@ PLANNERS = frozenset({
     "plan_interface_tags",
     "plan_mp_elements",
     "plan_parameters",
+    "plan_rebar_beams",
     "plan_transform_specs",
     "reserve_fem_element_tags",
 })

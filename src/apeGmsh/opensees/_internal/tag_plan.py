@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from .build.contacts import ContactPlan
     from .build.pg_expand import ElementPlanRows
     from .build.interfaces import InterfacePlan
-    from .build.constraints_plan import MPElementPlan
+    from .build.constraints_plan import MPElementPlan, RebarBeamPlan
     from .build.stage_emit import ParameterSite, PlannedParameter
     from .build.transforms import TransformFanout
     from .types import Element, GeomTransf
@@ -942,12 +942,62 @@ class ContactTagPlan(FamilyTagPlan):
         return planned
 
 
+@dataclass(frozen=True, slots=True)
+class RebarBeamTagPlan(FamilyTagPlan):
+    """The cage's beam bars: fiber sections, Lobatto rules, transforms.
+
+    ``beams`` is :func:`~.build.plan_rebar_beams`'s result, made once by
+    :func:`plan_tags`: one ``section`` and one ``beamIntegration`` tag per
+    distinct bar section, one ``geomTransf Linear`` per bar axis (ADR 0067
+    B1b). The bar cells' own ``element`` tags are the MP-element plan's
+    ``rebar_cell`` rows. Only the ``geomTransf`` rows are in the stream:
+    ``section`` and ``beamIntegration`` are not derived verbs to the
+    oracle.
+    """
+
+    FAMILY: ClassVar[str] = "rebar_beams"
+    KINDS: ClassVar[frozenset[str]] = frozenset({"geomTransf"})
+    MIGRATED: ClassVar[bool] = True
+
+    beams: RebarBeamPlan | None = field(default=None, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.rows:
+            raise TagLawError(
+                "rebar_beams: the beam-bar plan derives its rows from its "
+                "planned bars; pass beams, not rows."
+            )
+
+    def planned(self) -> RebarBeamPlan:
+        """The beam-bar plan; a sub-plan that carries none raises."""
+        if self.beams is None:
+            raise _miss(
+                "rebar_beams: this plan carries no beam-bar plan; "
+                "plan_tags plans one for every mode (ADR 0114 D4, "
+                "amended)."
+            )
+        return self.beams
+
+    def stream(self) -> tuple[TagRow, ...]:
+        """One ``("geomTransf:Linear", tag)`` row per planned bar axis."""
+        return tuple(
+            ("geomTransf:Linear", tag)
+            for tag in self.planned().transforms.values())
+
+    def for_fem(self, fem: object) -> RebarBeamPlan:
+        """The beam-bar plan, which must have been made over ``fem``."""
+        planned = self.planned()
+        if fem is not planned.fem:
+            raise _miss(_FOREIGN_PLAN.format(family="rebar_beams"))
+        return planned
+
+
 #: The sub-plan class of every family, in :class:`TagPlan` field order.
 FAMILY_PLANS: dict[str, type[FamilyTagPlan]] = {
     cls.FAMILY: cls
     for cls in (
         ElementTagPlan, TransformTagPlan, RegionTagPlan, ParameterTagPlan,
-        MPElementTagPlan, InterfaceTagPlan, ContactTagPlan,
+        MPElementTagPlan, InterfaceTagPlan, ContactTagPlan, RebarBeamTagPlan,
     )
 }
 
@@ -983,6 +1033,7 @@ class TagPlan:
     mp_elements: MPElementTagPlan
     interfaces: InterfaceTagPlan
     contacts: ContactTagPlan
+    rebar_beams: RebarBeamTagPlan = field(default_factory=RebarBeamTagPlan)
     inputs: tuple[object, ...] = field(default=(), compare=False, repr=False)
 
     def planned_for(self, bm: BuiltModel) -> bool:
@@ -1077,6 +1128,7 @@ def plan_tags(bm: BuiltModel, mode: TagMode) -> TagPlan:
         allocate_element_tags,
         reserve_fem_element_tags,
     )
+    from .build.constraints_plan import plan_rebar_beams
     from .build.transforms import plan_transform_specs
     from .build.topo import topological_order
     from .types import Element, GeomTransf
@@ -1147,6 +1199,11 @@ def plan_tags(bm: BuiltModel, mode: TagMode) -> TagPlan:
     # emit writes them. No other family mints ``parameter``.
     parameters = _plan_parameters(bm, mode, elements, tags)
 
+    # Beam bars (g.rebar element="beam"): their fiber sections, Lobatto
+    # rules and per-axis transforms. No other family mints these for
+    # derived owners, so every mode numbers them alike.
+    rebar_beams = RebarBeamTagPlan(beams=plan_rebar_beams(bm.fem, tags))
+
     # Every family is planned: the frozen planner holds every tag the
     # emit writes, and nothing mints after this.
     tags.freeze()
@@ -1160,6 +1217,7 @@ def plan_tags(bm: BuiltModel, mode: TagMode) -> TagPlan:
         mp_elements=MPElementTagPlan(mp=mp),
         interfaces=InterfaceTagPlan(interfaces=interfaces),
         contacts=contacts,
+        rebar_beams=rebar_beams,
         inputs=plan_inputs(bm),
     )
 

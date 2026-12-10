@@ -117,6 +117,15 @@ GLOBAL_EXEMPT: frozenset[str] = frozenset({"kind", "name"})
 # review action: every entry's reason is the contract the writer is
 # relying on (and the contract a reviewer can hold the author to).
 PAYLOAD_WHITELIST: dict[type, dict[str, str]] = {
+    RebarElementRecord: {
+        # ADR 0067 B1b: a beam bar's -GJ comes from place(beam_G=) in the
+        # live session. Not in the neutral schema yet; a read-back beam
+        # record carries GJ=0.0 and emit_rebar_elements refuses it, so the
+        # loss is loud, never a deck with -GJ 0.
+        "GJ":
+            "not persisted yet; a read-back beam record (GJ=0.0) is "
+            "refused at emit (see _emit_beam_bar)",
+    },
     NodeGroupRecord: {
         # The CouplingControl object is persisted decomposed into the
         # cpl_* columns (cpl_has / cpl_k / cpl_kr / cpl_enforce /

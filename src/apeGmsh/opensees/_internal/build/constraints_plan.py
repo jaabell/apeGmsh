@@ -378,6 +378,84 @@ def interface_records(fem: "FEMData") -> list[Any]:
     return _fem_side_list(fem, "interfaces")
 
 
+def beam_bar_axis(fem: "FEMData", rec: Any) -> int:
+    """The global axis (0, 1, 2) a straight ``"beam"`` bar runs along.
+
+    The twist fix and the transform are chosen per global axis, so a bar
+    whose cells are not all parallel to one of X, Y, Z is refused.
+    """
+    import numpy as np
+
+    coords = fem.nodes.coords
+    axis = -1
+    for i, j in rec.connectivity:
+        d = (np.asarray(coords[fem.nodes.index(int(j))], dtype=float)
+             - np.asarray(coords[fem.nodes.index(int(i))], dtype=float))
+        n = float(np.linalg.norm(d))
+        k = int(np.argmax(np.abs(d))) if n > 0 else -1
+        if k < 0 or abs(float(d[k])) < (1.0 - 1e-9) * n or axis not in (-1, k):
+            raise BridgeError(
+                f"g.rebar beam bar {rec.pg!r}: element='beam' auto-emit "
+                f"supports straight bars along a global axis only (the twist "
+                f"fix and geomTransf are chosen per axis); cell ({i}, {j}) "
+                f"runs along {tuple(float(x) for x in d)}. Use "
+                f"element='truss' for this bar."
+            )
+        axis = k
+    return axis
+
+
+def beam_bar_twist_fix(fem: "FEMData", rec: Any) -> "tuple[int, tuple[int, ...]]":
+    """The node and 6-dof mask that hold a beam bar's twist.
+
+    The translation-only tie leaves the bar free to spin about its own
+    axis, so one node fixes that rotation: an interior node when the bar
+    has one, away from the ends a boundary fix might also reach.
+    """
+    axis = beam_bar_axis(fem, rec)
+    cells = rec.connectivity
+    mask = [0, 0, 0, 0, 0, 0]
+    mask[3 + axis] = 1
+    return int(cells[len(cells) // 2][0]), tuple(mask)
+
+
+@dataclass(frozen=True)
+class RebarBeamPlan:
+    """The tags the beam bars' fiber sections, rules and transforms take.
+
+    ``sections`` maps a ``(material, area, GJ)`` key to its ``(section,
+    beamIntegration)`` tags; ``transforms`` maps a bar axis to its
+    ``geomTransf Linear`` tag. Both are in first-use order, the order the
+    emit writes them.
+    """
+
+    fem: Any
+    sections: "dict[tuple[str, float, float], tuple[int, int]]"
+    transforms: "dict[int, int]"
+
+
+def rebar_beam_section_key(rec: Any) -> "tuple[str, float, float]":
+    """The key a beam bar's fiber section is shared under."""
+    return (str(rec.material), float(rec.area), float(rec.GJ))
+
+
+def plan_rebar_beams(fem: "FEMData", tags: TagAllocator) -> RebarBeamPlan:
+    """Mint the beam bars' section, beamIntegration and geomTransf tags."""
+    sections: dict[tuple[str, float, float], tuple[int, int]] = {}
+    transforms: dict[int, int] = {}
+    for rec in rebar_element_records(fem):
+        if rec.element != "beam":
+            continue
+        key = rebar_beam_section_key(rec)
+        if key not in sections:
+            sections[key] = (
+                tags.allocate("section"), tags.allocate("beamIntegration"))
+        axis = beam_bar_axis(fem, rec)
+        if axis not in transforms:
+            transforms[axis] = tags.allocate("geomTransf")
+    return RebarBeamPlan(fem=fem, sections=sections, transforms=transforms)
+
+
 def rebar_cell_entries(records: "Iterable[Any]") -> list[MPElementEntry]:
     """One entry per line cell of each bar record, in write order."""
     return [

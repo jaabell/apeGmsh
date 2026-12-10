@@ -130,7 +130,8 @@ g.rebar.place(cage: Cage, into: str, *, coupling="conformal",
     per_member_coupling=None, bond=None, perfect=None, kt=None, kt_alpha=None,
     enforce="penalty", bipenalty=False, dtcr=None, tolerance=1.0e-6, snap=False,
     host_dim=None, true_arc=False, on_conformal_infeasible="fail", twin_tail=True,
-    emit_elements=False, name=None) -> RebarPlacement           # :979
+    emit_elements=False, yield_pen=None, beam_G=None,
+    name=None) -> RebarPlacement
 ```
 
 **Call before `g.mesh.generation.generate()`** for conformal coupling
@@ -151,6 +152,20 @@ g.rebar.place(cage: Cage, into: str, *, coupling="conformal",
   `get_fem_data()` time: `element="truss"` → `CorotTruss` (one per line
   cell). Coupling is emitted regardless of this flag; `emit_elements`
   only controls whether the *bar itself* becomes FE elements.
+- **`element="beam"` bars (dowel action)** — set per bar
+  (`g.rebar.bar(..., element="beam")`) and need `emit_elements=True`,
+  `coupling="embedded"`, `beam_G=<steel shear modulus>` and a bridge
+  declared `ops.model(ndm=3, ndf=6)` (the frame parsers read the builder
+  ndf; solid nodes keep their inferred `-ndf 3`). Each bar
+  emits a `dispBeamColumn` per cell on 6-dof nodes: a circular fiber
+  section of the bar material (`patch circ`, 8×2 fibers,
+  `-GJ = beam_G·π·db⁴/32`), `Lobatto` with 3 points, one
+  `geomTransf Linear` per bar axis, and a declared fix
+  (`opensees/fix/rebar_twist.<pg>`) of the twist about the bar axis at one
+  node. The `LadrunoEmbeddedRebar` tie stays translation-only; it needs a
+  ladruño build from `303eaf008`. Straight bars along a global axis only;
+  flat (non-partitioned) emits only. `GJ` is not written to the neutral
+  H5, so emit beam bars from the live session's FEMData.
 - **`twin_tail=True`** (default) — real hoop seam (both ends hooked) vs a
   single closure hook.
 
@@ -190,7 +205,10 @@ frozen reference `-dir`. `place()` does **not** forward `corot`; call
 - `bundle ∈ [1, 4]`; the inward stack must not cross the section centre.
 - `circular_column` needs `n_bars ≥ 3`; a `Cage` must hold ≥ 1 member.
 - `element="beam"` on curved/hooked bars raises `NotImplementedError`
-  (orientation fan-out deferred, ADR-0010 Phase-4).
+  (orientation fan-out deferred, ADR-0010 Phase-4). With
+  `emit_elements=True`, a conformal beam bar or a missing `beam_G` raises
+  in `place`, and a straight beam bar off the global axes raises in
+  `apeSees(fem)`.
 - `curve="arc"` requires `arc_center`.
 
 ## Minimal example

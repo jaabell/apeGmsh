@@ -1074,3 +1074,28 @@ def _node_coord(fem: "FEMData", node_id: int) -> np.ndarray:
     """Return the 3-D coordinates of ``node_id`` from the FEM snapshot."""
     idx = fem.nodes.index(node_id)
     return np.asarray(fem.nodes.coords[idx], dtype=float)
+
+
+def validate_rebar_beam_builder_ndf(
+    fem: Any, *, ndm: int, envelope_ndf: int,
+) -> None:
+    """Refuse g.rebar beam bars under an envelope their parsers reject.
+
+    The bars' ``geomTransf Linear`` and ``dispBeamColumn`` (ADR 0067 B1b)
+    are written under the envelope builder like any frame, so a 3-D model
+    with beam bars must declare ``ops.model(ndm=3, ndf=6)``; the solid
+    nodes keep their inferred ``-ndf 3``.
+    """
+    from .constraints_plan import rebar_element_records
+
+    if not any(r.element == "beam" for r in rebar_element_records(fem)):
+        return
+    if int(ndm) != 3:
+        raise BridgeError(
+            f"g.rebar element='beam' bars emit under ndm=3 only, but the "
+            f"model is ops.model(ndm={ndm}, ...).")
+    allowed = _TRANSF_BUILDER_NDF[Linear][3]
+    if int(envelope_ndf) not in allowed:
+        raise _frame_ndf_error(
+            "g.rebar element='beam' bars (geomTransf Linear + "
+            "dispBeamColumn)", allowed, ndm=ndm, envelope_ndf=envelope_ndf)

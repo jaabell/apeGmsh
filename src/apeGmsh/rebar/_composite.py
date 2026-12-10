@@ -18,7 +18,7 @@ import numpy as np
 
 from .._kernel.defs.rebar import (
     METADATA, Bar, BarBuilder, BarLayout, Cage, Hook, Path, Stirrup,
-    TieLayout, Vec3, _validate_bundle,
+    TieLayout, Vec3, _beam_bar_gj, _check_beam_bars, _validate_bundle,
 )
 from .._kernel.records._rebar import RebarElementRecord
 from ..core._compose_errors import chain_phase_guard
@@ -56,6 +56,7 @@ class RebarMember:
     element: str
     coupling: str
     line_tags: tuple[int, ...]
+    beam_G: float | None = None
 
 
 @dataclass(frozen=True)
@@ -984,7 +985,7 @@ class RebarComposite(_DeclarationsMixin):
               snap: bool = False, host_dim: int | None = None,
               true_arc: bool = False, on_conformal_infeasible: str = "fail",
               twin_tail: bool = True, emit_elements: bool = False, yield_pen=None,
-              name: str | None = None) -> RebarPlacement:
+              beam_G: float | None = None, name: str | None = None) -> RebarPlacement:
         """Emit the cage geometry and couple each member to host ``into``.
 
         ``coupling="conformal"`` embeds the bar curves into the host so the
@@ -1006,13 +1007,15 @@ class RebarComposite(_DeclarationsMixin):
         (``ops.element.CorotTruss(pg=…)``) yourself. ``emit_elements=True``
         makes the cage **auto-emit** each bar's structural element at
         ``apeSees`` build time (``CorotTruss`` for ``element="truss"`` bars;
-        ``dispBeamColumn`` for ``element="beam"`` — B1b, not yet wired), so
+        ``dispBeamColumn`` for ``element="beam"`` bars), so
         ``place`` → ``get_fem_data`` → ``apeSees(fem).build()`` produces a
         runnable structural model. The bar's uniaxial **material name** must
         be registered on the bridge (resolved at emit, Option B). The
         coupling (embedded ties / conformal shared nodes) is emitted
         regardless — ``LadrunoEmbeddedRebar`` carries no axial stiffness.
         ``yield_pen`` is :meth:`ReinforcementsComposite.yield_pen_for`'s (bond only).
+        Beam bars (B1b) need ``coupling="embedded"``, ``beam_G`` (steel shear
+        modulus, ``-GJ``) and ``ops.model(ndm=3, ndf=6)``; see the rebar skill.
         """
         chain_phase_guard(self._parent, "g.rebar.place")
         if not isinstance(cage, Cage):
@@ -1041,14 +1044,15 @@ class RebarComposite(_DeclarationsMixin):
                           on_conformal_infeasible=on_conformal_infeasible,
                           host_dim=host_dim, name=name, true_arc=true_arc,
                           twin_tail=twin_tail)
+        _check_beam_bars(plan["planned"], beam_G, emit_elements=emit_elements)
         placement = self._emit_plan(
             plan, into, rein_kw=rein_kw,
             on_conformal_infeasible=on_conformal_infeasible)
         if emit_elements:
-            self._capture_element_intents(placement)
+            self._capture_element_intents(placement, beam_G=beam_G)
         return placement
 
-    def _capture_element_intents(self, placement: RebarPlacement) -> None:
+    def _capture_element_intents(self, placement: RebarPlacement, *, beam_G=None) -> None:
         """Mark each placed bar for auto-emit (:meth:`resolve` reads it). A
         non-name material is skipped with a warning: the bridge resolves
         rebar materials by name."""
@@ -1062,7 +1066,7 @@ class RebarComposite(_DeclarationsMixin):
                     f"auto-emit for this bar.", stacklevel=3,
                 )
                 continue
-            self._declare(m)
+            self._declare(replace(m, beam_G=beam_G) if m.element == "beam" else m)
 
     def resolve(self) -> list[RebarElementRecord]:
         """Resolve every emit-marked bar to a :class:`RebarElementRecord`
@@ -1116,6 +1120,7 @@ class RebarComposite(_DeclarationsMixin):
             out.append(RebarElementRecord(
                 pg=m.pg, element=m.element, material=m.material,
                 area=m.area, role=m.role, connectivity=tuple(segments),
+                GJ=_beam_bar_gj(m.element, m.beam_G, m.diameter),
             ))
         return out
 
@@ -1160,15 +1165,6 @@ class RebarComposite(_DeclarationsMixin):
                         f"name= or member name."
                     )
                 elem = getattr(m, "element", "truss")
-                if elem == "beam" and (
-                        len(m.path.points) > 2 or m.start_hook is not None
-                        or m.end_hook is not None
-                        or getattr(m, "closure_hook", None) is not None):
-                    raise NotImplementedError(
-                        "g.rebar: element='beam' on a curved/hooked bar needs "
-                        "the ADR-0010 Phase-4 orientation fan-out (not yet "
-                        "wired); use element='truss' or a straight bar."
-                    )
                 if is_stirrup:
                     pts = m.path.points
                     distinct = pts[:-1] if pts[0] == pts[-1] else pts

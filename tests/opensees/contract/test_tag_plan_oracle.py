@@ -117,6 +117,7 @@ _MINT_SITES: dict[str, str] = {
     "plan_mp_elements": "mp_elements",
     "plan_interface_tags": "interfaces",
     "plan_contacts": "contacts",
+    "plan_rebar_beams": "rebar_beams",
 }
 
 #: The owner of a row some migrated family's plan must hold.

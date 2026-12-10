@@ -143,6 +143,7 @@ from ._internal.build.stage_validate import (
 from ._internal.build.transforms import (
     emit_transform_specs,
     validate_frame_builder_ndf,
+    validate_rebar_beam_builder_ndf,
 )
 from ._internal.build.pg_expand import (
     expand_pg_to_elements,
@@ -1604,6 +1605,8 @@ class BuiltModel:
         # nodes'). Before anything is written, so no partial deck.
         validate_frame_builder_ndf(
             transforms, elements, ndm=self.ndm, envelope_ndf=self.ndf)
+        validate_rebar_beam_builder_ndf(
+            self.fem, ndm=self.ndm, envelope_ndf=self.ndf)
 
         # Fail loud on the shell-on-solid node-sharing trap: a node
         # shared by two elements with disjoint per-node ndf (shell 6 vs
@@ -8987,6 +8990,32 @@ class apeSees(
         self.integrator       = _IntegratorNS(self)
         self.analysis         = _AnalysisNS(self)
         self.strategy         = _StrategyNS(self)
+
+        self._declare_rebar_twist_fixes()
+
+    def _declare_rebar_twist_fixes(self) -> None:
+        """Declare the twist fix of every g.rebar beam bar (ADR 0067 B1b).
+
+        A ``element="beam"`` bar sits on 6-dof nodes tied to the host by
+        translations only, so it can spin about its own axis and the
+        system is singular. One ``fix`` per bar holds that rotation; it is
+        a declared fix (``opensees/fix/rebar_twist.<pg>``), so the fix
+        pass writes it on every route and the ndf and overlap checks see
+        it.
+        """
+        from ._internal.build.constraints_plan import (
+            beam_bar_twist_fix,
+            rebar_element_records,
+        )
+
+        for rec in rebar_element_records(self._fem):
+            if rec.element != "beam":
+                continue
+            node, mask = beam_bar_twist_fix(self._fem, rec)
+            fx = FixRecord(pg=None, nodes=(node,), dofs=mask)
+            self._note_decl(
+                fx, "fix", f"rebar_twist.{rec.pg}", None, synth=True)
+            self._fix_records.append(fx)
 
     # -- Read-only access to the FEM snapshot ----------------------------
     @property

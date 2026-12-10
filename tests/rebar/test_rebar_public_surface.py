@@ -87,7 +87,7 @@ COMPOSITE = {
     "place": ("cage", "into", "coupling", "per_member_coupling", "bond",
               "perfect", "kt", "kt_alpha", "enforce", "bipenalty", "dtcr",
               "tolerance", "snap", "host_dim", "true_arc",
-              "on_conformal_infeasible", "twin_tail", "emit_elements", "yield_pen",
+              "on_conformal_infeasible", "twin_tail", "emit_elements", "yield_pen", "beam_G",
               "name"),
     "resolve": (),
     "validate_pre_mesh": (),

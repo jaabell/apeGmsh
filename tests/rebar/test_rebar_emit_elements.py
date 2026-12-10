@@ -97,19 +97,12 @@ def test_emit_elements_unregistered_material_fails_loud(tmp_path):
             ops.tcl(path)
 
 
-def test_emit_elements_beam_not_yet_wired(tmp_path):
-    """A straight ``element='beam'`` bar with emit_elements=True raises at
-    emit (beam auto-emit is B1b)."""
+def test_emit_elements_conformal_beam_refused():
+    """A conformal ``element='beam'`` bar shares the host's 3-dof nodes, so
+    ``place`` refuses it before touching gmsh (beam bars are embedded)."""
     with apeGmsh(model_name="rebar_emit_beam") as g:
         bar = _conformal_bar(g, element="beam")
-        g.rebar.place(Cage(bars=(bar,)), into="ConcreteVol",
-                      coupling="conformal", emit_elements=True)
-        g.mesh.sizing.set_global_size(0.2)
-        g.mesh.generation.generate(dim=3)
-        fem = g.mesh.queries.get_fem_data(dim=3)
-        ops = apeSees(fem)
-        ops.model(ndm=3, ndf=3)
-        ops.uniaxialMaterial.Steel02(fy=420e6, E=200e9, b=0.01, name="rebar")
-        path = str(tmp_path / "apegmsh_rebar_beam.tcl")
-        with pytest.raises(NotImplementedError, match="beam"):
-            ops.tcl(path)
+        with pytest.raises(ValueError, match="coupling='embedded'"):
+            g.rebar.place(Cage(bars=(bar,)), into="ConcreteVol",
+                          coupling="conformal", emit_elements=True,
+                          beam_G=77e9)

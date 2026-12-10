@@ -759,6 +759,54 @@ class BarBuilder:
         return self.build()
 
 
+def _check_beam_bars(planned: list, beam_G: float | None, *,
+                     emit_elements: bool) -> None:
+    """Refuse ``element="beam"`` bars ``g.rebar.place`` cannot realise.
+
+    ``planned`` is the placement plan's member tuples ``(role, coupling,
+    spec, pg, element, ...)``. Runs before gmsh mutates. A curved or hooked
+    beam bar needs the ADR-0010 Phase-4 orientation fan-out. An
+    auto-emitted beam bar (ADR 0067 B1b) needs its own 6-dof nodes, so it
+    must be embedded (a conformal bar shares the host's 3-dof nodes), and
+    its fiber section needs ``-GJ``, so ``beam_G`` must be a positive
+    shear modulus.
+    """
+    for _role, coupling, m, pg, element, *_ in planned:
+        if element != "beam":
+            continue
+        if (len(m.path.points) > 2 or m.start_hook is not None
+                or m.end_hook is not None
+                or getattr(m, "closure_hook", None) is not None):
+            raise NotImplementedError(
+                "g.rebar: element='beam' on a curved/hooked bar needs "
+                "the ADR-0010 Phase-4 orientation fan-out (not yet "
+                "wired); use element='truss' or a straight bar."
+            )
+        if not emit_elements:
+            continue
+        if coupling != "embedded":
+            raise ValueError(
+                f"g.rebar.place: element='beam' bars must use "
+                f"coupling='embedded' (a conformal bar shares the host's "
+                f"3-dof nodes, and a beam needs its own 6-dof nodes); "
+                f"bar {pg!r} is {coupling}."
+            )
+        if beam_G is None or not beam_G > 0:
+            raise ValueError(
+                f"g.rebar.place: element='beam' bars need beam_G, the steel "
+                f"shear modulus (> 0) for the fiber section's elastic torsion "
+                f"-GJ = beam_G*pi*db^4/32, got beam_G={beam_G!r}."
+            )
+
+
+def _beam_bar_gj(element: str, beam_G: float | None, diameter: float) -> float:
+    """A beam bar's elastic torsional stiffness ``beam_G·π·d⁴/32``; ``0.0``
+    for a truss bar (ADR 0067 B1b)."""
+    if element != "beam" or beam_G is None:
+        return 0.0
+    return float(beam_G) * math.pi * float(diameter) ** 4 / 32.0
+
+
 __all__ = [
     "Vec3", "METADATA", "CAGE_SCHEMA", "CAGE_SCHEMA_VERSION",
     "Hook", "Path", "Bar", "Stirrup", "Cage",

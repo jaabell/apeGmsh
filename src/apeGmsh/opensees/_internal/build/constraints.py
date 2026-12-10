@@ -29,11 +29,13 @@ from .constraints_plan import (
     _mp_element_tagger,
     _mp_plan,
     _rigid_body_element_records,
+    beam_bar_axis,
     embed_tie_records,
     interpolation_records,
     mp_constraint_pools,
     mp_element_entry,
     plan_mp_elements,
+    rebar_beam_section_key,
     rebar_element_records,
     reinforce_tie_records,
 )
@@ -674,9 +676,13 @@ def emit_rebar_elements(
     auto-emitted bar that references an unregistered material must not
     silently emit a dangling tag.
 
-    ``element="beam"`` bars raise :class:`NotImplementedError` — beam
-    auto-emit (fiber section + ``beamIntegration`` + per-segment
-    ``geomTransf`` + ``ndf=6`` + twist) is B1b, not yet wired.
+    ``element="beam"`` bars (B1b) emit a ``dispBeamColumn`` per cell
+    instead, on the bar's 6-dof nodes (:func:`infer_node_ndf` sizes them):
+    a circular fiber section of the bar material with the record's
+    ``-GJ``, a 3-point ``Lobatto`` rule and one ``geomTransf Linear`` per
+    bar axis, whose tags come from the plan's ``rebar_beams`` family. The
+    fix of each bar's twist is a declared fix that ``apeSees(fem)`` adds
+    (:func:`beam_bar_twist_fix`), written by the fix pass.
 
     No-op when the FEM snapshot exposes no ``elements.rebar_elements``.
 
@@ -694,14 +700,13 @@ def emit_rebar_elements(
     _mp_plan(tag_plan, fem)        # refuses another model's plan
     tag_of = _mp_element_tagger(tag_plan)
 
+    beams_written: set[object] = set()
     for rec in recs:
-        if rec.element != "truss":
+        if rec.element not in ("truss", "beam"):
             raise NotImplementedError(
                 f"g.rebar.place(emit_elements=True): auto-emit of "
-                f"element={rec.element!r} bars (PG {rec.pg!r}) is not yet "
-                f"wired — beam-element (dowel) rebar is B1b (fiber section + "
-                f"beamIntegration + per-segment geomTransf + ndf=6 + twist). "
-                f"Use element='truss', or hand-emit the beam element."
+                f"element={rec.element!r} bars (PG {rec.pg!r}) is not "
+                f"supported; use element='truss' or 'beam'."
             )
         mat_tag = name_to_tag.get(rec.material)
         if mat_tag is None:
@@ -713,6 +718,11 @@ def emit_rebar_elements(
                 f"ops.uniaxialMaterial.Steel02(..., name={rec.material!r})). "
                 f"Known names: {known}."
             )
+        if rec.element == "beam":
+            _emit_beam_bar(
+                emitter, fem, tag_plan, rec, int(mat_tag), tag_of,
+                beams_written, partitioned=records is not None)
+            continue
         for i_node, j_node in rec.connectivity:
             ele_tag = tag_of(mp_element_entry(
                 "rebar_cell", rec, (int(i_node), int(j_node))))
@@ -729,6 +739,63 @@ def emit_rebar_elements(
                 "CorotTruss", ele_tag, int(i_node), int(j_node),
                 float(rec.area), int(mat_tag),
             )
+
+
+#: Fibers of a beam bar's circular section: circumferential × radial.
+_BEAM_BAR_FIBERS = (8, 2)
+#: Integration points of a beam bar's ``Lobatto`` rule.
+_BEAM_BAR_N_IP = 3
+
+
+def _emit_beam_bar(
+    emitter: "Emitter", fem: "FEMData", tag_plan: "TagPlan", rec: Any,
+    mat_tag: int, tag_of: Any, written: "set[object]", *,
+    partitioned: bool,
+) -> None:
+    """One ``element="beam"`` bar: its section, rule and transform the
+    first time they are used, then a ``dispBeamColumn`` per cell (ADR 0067
+    B1b)."""
+    if partitioned:
+        raise NotImplementedError(
+            f"g.rebar beam bar {rec.pg!r}: element='beam' auto-emit is not "
+            f"supported on a partitioned emit yet; use element='truss' or a "
+            f"single-process deck."
+        )
+    if not rec.GJ > 0:
+        raise BridgeError(
+            f"g.rebar beam bar {rec.pg!r}: the record carries no torsional "
+            f"stiffness (GJ={rec.GJ!r}). place(beam_G=...) sets it; a FEMData "
+            f"read back from a neutral H5 does not carry it, so emit beam "
+            f"bars from the live session's FEMData."
+        )
+    beams = tag_plan.rebar_beams.for_fem(fem)
+    sec_tag, integ_tag = beams.sections[rebar_beam_section_key(rec)]
+    axis = beam_bar_axis(fem, rec)
+    transf_tag = beams.transforms[axis]
+    if ("section", sec_tag) not in written:
+        written.add(("section", sec_tag))
+        radius = (float(rec.area) / np.pi) ** 0.5
+        n_circ, n_rad = _BEAM_BAR_FIBERS
+        emitter.section_open("Fiber", sec_tag, "-GJ", float(rec.GJ))
+        emitter.patch(
+            "circ", mat_tag, n_circ, n_rad, 0.0, 0.0, 0.0, radius,
+            0.0, 360.0)
+        emitter.section_close()
+        emitter.beamIntegration("Lobatto", integ_tag, sec_tag, _BEAM_BAR_N_IP)
+    if ("geomTransf", transf_tag) not in written:
+        written.add(("geomTransf", transf_tag))
+        # Any vector off the bar axis: global X for a bar along Z, else Z.
+        vecxz = (1.0, 0.0, 0.0) if axis == 2 else (0.0, 0.0, 1.0)
+        emitter.geomTransf("Linear", transf_tag, *vecxz)
+    for i_node, j_node in rec.connectivity:
+        ele_tag = tag_of(mp_element_entry(
+            "rebar_cell", rec, (int(i_node), int(j_node))))
+        set_current_fem_element_id(emitter, MISSING_FEM_ELEMENT_ID)
+        set_element_nodes(emitter, (int(i_node), int(j_node)))
+        emitter.element(
+            "dispBeamColumn", ele_tag, int(i_node), int(j_node),
+            transf_tag, integ_tag,
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -31,8 +31,8 @@ class RebarElementRecord:
         the bridge fans the spec across this PG's 2-node line cells.
     element
         ``"truss"`` → ``CorotTruss``; ``"beam"`` → ``dispBeamColumn``
-        (beam emission is B1b — the emit pass raises ``NotImplementedError``
-        for ``"beam"`` until then).
+        on a circular fiber section (B1b: straight, axis-aligned, embedded
+        bars only).
     material
         The bar's uniaxial-material **name** (resolved to a tag at emit
         via the bridge name-alias map, Option B).
@@ -45,6 +45,11 @@ class RebarElementRecord:
         extracted from the live mesh at ``get_fem_data`` time (the dim-1
         cells are dropped from a dim-3 ``FEMData``, so they are carried
         here). The bridge emits one structural element per pair.
+    GJ
+        Elastic torsional stiffness of a ``"beam"`` bar's fiber section
+        (``-GJ``), ``beam_G·π·d_b⁴/32`` from ``place(beam_G=...)``; ``0.0``
+        for a truss. Not written to the neutral H5, so a beam record read
+        back from a file carries ``0.0`` and the emit refuses it.
     """
 
     pg: str
@@ -53,3 +58,4 @@ class RebarElementRecord:
     area: float
     role: str = ""
     connectivity: "tuple[tuple[int, int], ...]" = ()
+    GJ: float = 0.0
