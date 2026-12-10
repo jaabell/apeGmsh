@@ -318,19 +318,23 @@ def infer_node_ndf(
         first_tag.setdefault(cls_name, int(fanout.conn[0][0]))
         blocks.extend(_conn_width_blocks(fanout.conn))
 
-    # ADR 0067 B1b: the cage's auto-emitted beam bars are not Element
-    # specs, so their cells join here as the dispBeamColumn they emit as
-    # (6 dof in 3-D). A node a solid also touches then fails the strict
-    # gate below, as a hand-written beam on a brick node would.
+    # ADR 0067 B1: the cage's auto-emitted bars are not Element specs, so
+    # their cells join here as the class they emit as: a beam bar as
+    # dispBeamColumn (6 dof in 3-D; a node a solid also touches then fails
+    # the strict gate below), a truss bar as CorotTruss (ndm dof). Without
+    # the truss rows a truss-only bar node falls to the envelope, which a
+    # deck with beam bars sets to 6: free rotations, a singular system.
     from .constraints_plan import rebar_element_records
-    beam_cells = [
-        cell for rec in rebar_element_records(fem)
-        if rec.element == "beam" for cell in rec.connectivity
-    ]
-    if beam_cells:
-        block = np.asarray(beam_cells, dtype=np.int64).reshape(-1, 2)
-        class_blocks.setdefault("dispBeamColumn", []).append(block)
-        first_tag.setdefault("dispBeamColumn", int(block[0][0]))
+    bar_cells: dict[str, list[tuple[int, int]]] = {}
+    for rec in rebar_element_records(fem):
+        cls_name = "dispBeamColumn" if rec.element == "beam" else "CorotTruss"
+        bar_cells.setdefault(cls_name, []).extend(rec.connectivity)
+    for cls_name, cells in bar_cells.items():
+        if not cells:
+            continue
+        block = np.asarray(cells, dtype=np.int64).reshape(-1, 2)
+        class_blocks.setdefault(cls_name, []).append(block)
+        first_tag.setdefault(cls_name, int(block[0][0]))
 
     # One registry probe + one unique-node pass per class.
     structural: list[tuple[str, "frozenset[int]", int, np.ndarray]] = []

@@ -92,6 +92,32 @@ def test_bar_nodes_are_6dof_and_host_nodes_stay_3dof(beam_model):
     assert all_ids - three == bar_nodes
 
 
+def test_truss_bar_nodes_beside_beam_bars_stay_3dof(tmp_path):
+    """A truss bar in a deck with beam bars sits under the ndf-6 envelope;
+    its nodes must still be written ``-ndf 3`` (CorotTruss, like a brick
+    node), or their rotations have no stiffness and the system is singular
+    (RW2 hoops, Slurm 14463)."""
+    with apeGmsh(model_name="rebar_emit_beam_mixed") as g:
+        vol = g.model.geometry.add_box(0, 0, 0, 0.5, 0.5, 2.0)
+        g.physical.add_volume([vol], name="Concrete")
+        bars = (
+            g.rebar.bar([(0.15, 0.15, 0.1), (0.15, 0.15, 1.9)], db=_DB,
+                        material="rebar", element="beam", name="V"),
+            g.rebar.bar([(0.05, 0.25, 1.0), (0.45, 0.25, 1.0)], db=_DB,
+                        material="rebar", element="truss", name="H"),
+        )
+        fem = _fem(g, bars, beam_G=_G)
+        path = tmp_path / "mixed.tcl"
+        _bridge(fem).tcl(str(path))
+        txt = path.read_text()
+    by_pg = {r.pg: r for r in fem.elements.rebar_elements}
+    beam = {n for c in by_pg["rebar0.V"].connectivity for n in c}
+    truss = {n for c in by_pg["rebar0.H"].connectivity for n in c}
+    nodes = {int(ln.split()[1]): ln for ln in _lines(txt, "node ")}
+    assert all(nodes[n].endswith("-ndf 3") for n in truss)
+    assert not any("-ndf" in nodes[n] for n in beam)
+
+
 def test_three_dof_envelope_refused(tmp_path):
     """The bars' geomTransf and dispBeamColumn parse only under a 6-dof
     builder, so an ``ops.model(ndm=3, ndf=3)`` deck is refused up front."""
