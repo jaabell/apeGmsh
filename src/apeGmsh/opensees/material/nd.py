@@ -2860,6 +2860,13 @@ class ASDConcrete3D(NDMaterial):
         (``ASDConcrete3DMaterial::setTrialStrain``: ``if (tangent &&
         !implex)``), so ``"numerical"`` with ``implex=True`` is refused.
         A stock OpenSees parser has the same flag.
+    shear_retention
+        ``(beta0, eps0)`` emits ``-shearRetention $beta0 $eps0``: a fraction
+        ``beta = beta0 / (1 + opening/eps0)`` of the shear lost on the
+        committed crack plane is restored. ``0 <= beta0 <= 1``, ``eps0 > 0``.
+        ``None`` (default) emits nothing, the unmodified law. A fork flag
+        (jaabell/OpenSees ``ladruño`` from ``0bdcb0e95``); a build without
+        it skips the flag silently.
     auto_regularize
         Emit ``-autoRegularization $lch_ref`` (default ``True``). Disable
         only to deliberately opt out of mesh regularization.
@@ -2896,6 +2903,7 @@ class ASDConcrete3D(NDMaterial):
     Gf: float | None = None
     tangent: str = "secant"
     implex_report: Literal["implicit", "explicit"] = "implicit"
+    shear_retention: tuple[float, float] | None = None
 
     _TANGENTS: ClassVar[frozenset[str]] = frozenset({"secant", "numerical"})
     _IMPLEX_REPORTS: ClassVar[frozenset[str]] = frozenset(
@@ -3118,6 +3126,23 @@ class ASDConcrete3D(NDMaterial):
                 "implex=True (-implexReport only chooses which IMPL-EX "
                 "stress is reported; without -implex the fork ignores it)."
             )
+        if self.shear_retention is not None:
+            if len(self.shear_retention) != 2:
+                raise ValueError(
+                    f"ASDConcrete3D: shear_retention must be (beta0, eps0), "
+                    f"got {self.shear_retention!r}"
+                )
+            beta0, eps0 = self.shear_retention
+            if not (0.0 <= beta0 <= 1.0):
+                raise ValueError(
+                    f"ASDConcrete3D: shear_retention beta0 must be in [0, 1], "
+                    f"got {beta0!r}"
+                )
+            if not eps0 > 0:
+                raise ValueError(
+                    f"ASDConcrete3D: shear_retention eps0 must be > 0, "
+                    f"got {eps0!r}"
+                )
         if not self.implex and self.implex_alpha != 1.0:
             warnings.warn(
                 f"ASDConcrete3D: implex_alpha={self.implex_alpha!r} has no "
@@ -3185,6 +3210,8 @@ class ASDConcrete3D(NDMaterial):
             args.append("-tangent")
         if self.auto_regularize:
             args += ["-autoRegularization", self.lch_ref]
+        if self.shear_retention is not None:
+            args += ["-shearRetention", *self.shear_retention]
         emitter.nDMaterial("ASDConcrete3D", tag, *args)
 
     def dependencies(self) -> tuple[Primitive, ...]:
