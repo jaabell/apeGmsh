@@ -372,9 +372,21 @@ def test_ladruno_dr_stage_passes_but_a_static_linear_stage_is_refused() -> None:
         ops2.build().emit(RecordingEmitter())
 
 
-def test_central_difference_ladruno_linear_is_still_refused() -> None:
-    """Not exempt until its step order is checked like the DR one."""
+def test_central_difference_ladruno_linear_passes() -> None:
+    """CentralDifferenceLadruno also updates the elements in newStep();
+    its second update() at the same displacement leaves the stress."""
     ops, _mat = _soil_ops("PressureDependMultiYield", _PDMY)
     _dr_chain(ops, ops.integrator.CentralDifferenceLadruno())
-    with pytest.raises(BridgeError, match="algorithm Linear"):
+    ops.build().emit(RecordingEmitter())
+
+
+def test_static_linear_stage_beside_an_explicit_stage_is_refused() -> None:
+    ops, _mat = _soil_ops("PressureDependMultiYield", _PDMY)
+    with ops.stage(name="shake") as s:
+        s.analysis(**_dr_chain(ops, ops.integrator.CentralDifferenceLadruno()))
+        s.run(n_increments=1, dt=1.0e-3)
+    with ops.stage(name="push") as s:
+        s.analysis(**_linear_chain(ops))
+        s.run(n_increments=1)
+    with pytest.raises(BridgeError, match=r"stage\(s\) 'push' with"):
         ops.build().emit(RecordingEmitter())

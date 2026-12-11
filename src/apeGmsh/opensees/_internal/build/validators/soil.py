@@ -21,20 +21,30 @@ with Linear is not gated; and it scans every element of the model, so a
 Linear stage that runs before the stage activating the soil elements is
 refused too (split the model, or use Newton there).
 
-Exempt: a chain whose integrator is ``LadrunoDynamicRelaxation``. Its
-``newStep()`` moves the trial displacement to ``u_{n+1}`` and calls
-``updateDomain`` before ``Linear`` forms the residual, and ``update()``
-pushes only velocity and acceleration without touching the elements
-again (fork ``LadrunoDynamicRelaxation.cpp:539-547``, ``:627-631`` at
-``303eaf008``). The cached ``getStress()`` is therefore evaluated at the
-strain that is committed: no stale stress. ``CentralDifferenceLadruno``
-is not exempt until its step order is checked the same way.
+Exempt: a chain whose integrator is in :data:`NEWSTEP_STRAIN_INTEGRATORS`.
+Both fork integrators move the trial displacement to ``u_{n+1}`` and call
+``updateDomain`` in ``newStep()``, before ``Linear`` forms the residual
+(ladruño ``303eaf008``: ``LadrunoDynamicRelaxation.cpp:539-547``,
+``CentralDifferenceLadruno.cpp:529-544``), so the cached ``getStress()``
+is evaluated at the strain that is committed. ``LadrunoDynamicRelaxation
+::update()`` does not touch the elements again (``:627-631``).
+``CentralDifferenceLadruno::update()`` repeats ``updateDomain`` at the same
+displacement unless ``-commitSolveState`` (``:601-609``); that is harmless
+here, because ``setTrialStrain`` at the same strain gives the same
+``strainRate`` and ``getStress()`` rebuilds ``trialStress`` from the
+committed state every call, so the committed stress still matches.
 """
 from __future__ import annotations
 
 from typing import Any, Iterable, Sequence
 
 from ..errors import BridgeError
+
+#: Integrators whose ``newStep()`` updates the elements to the new trial
+#: strain before ``algorithm Linear`` forms the residual (module docstring).
+NEWSTEP_STRAIN_INTEGRATORS: frozenset[str] = frozenset({
+    "LadrunoDynamicRelaxation", "CentralDifferenceLadruno",
+})
 
 
 def _soil_classes(specs: "Iterable[object]") -> set[str]:
@@ -69,14 +79,14 @@ def refuse_multi_yield_soil_under_linear(
 ) -> None:
     """Raise when an ``algorithm Linear`` (a chain's own or a strategy
     rung) can step a domain holding a multi-yield soil material, unless
-    that chain's integrator is ``LadrunoDynamicRelaxation`` (module
-    docstring). ``stage_integrators`` runs parallel to ``stage_chain``."""
+    that chain's integrator is in :data:`NEWSTEP_STRAIN_INTEGRATORS`
+    (module docstring). ``stage_integrators`` runs parallel to
+    ``stage_chain``."""
     from ....analysis.algorithm import Linear
-    from ....analysis.integrator import LadrunoDynamicRelaxation
 
     def _stale(algos: "Sequence[object]", integ: object) -> bool:
         return (any(isinstance(a, Linear) for a in algos)
-                and not isinstance(integ, LadrunoDynamicRelaxation))
+                and type(integ).__name__ not in NEWSTEP_STRAIN_INTEGRATORS)
 
     if staged:
         integs = list(stage_integrators) + [None] * (
@@ -100,9 +110,10 @@ def refuse_multi_yield_soil_under_linear(
         f"commits a stale stress and the response collapses (about 2 % of "
         f"the Newton answer on a shaken column, whatever the constraint "
         f"handler). Use ops.algorithm.Newton(), ModifiedNewton (initial "
-        f"tangent: a cheap elastic-stage run) or KrylovNewton, or step "
-        f"with the fork's LadrunoDynamicRelaxation integrator, which "
-        f"updates the elements before Linear forms the residual."
+        f"tangent: a cheap elastic-stage run) or KrylovNewton. Linear is "
+        f"accepted under the fork's LadrunoDynamicRelaxation and "
+        f"CentralDifferenceLadruno integrators, which update the elements "
+        f"before Linear forms the residual."
     )
 
 
