@@ -331,3 +331,50 @@ def test_numpy_integer_stage_is_accepted() -> None:
         s.update_material_stage(materials=[mat], stage=np.int64(1))
         s.analysis(**_full_chain(ops))
         s.run(n_increments=1)
+
+
+def _dr_chain(ops: apeSees, integrator: object | None = None) -> dict[str, object]:
+    """The fork's DR drive: Diagonal + Linear + Transient (no test)."""
+    return {
+        "algorithm":   ops.algorithm.Linear(),
+        "integrator":  (integrator if integrator is not None
+                        else ops.integrator.LadrunoDynamicRelaxation()),
+        "constraints": ops.constraints.Plain(),
+        "numberer":    ops.numberer.RCM(),
+        "system":      ops.system.Diagonal(),
+        "analysis":    ops.analysis.Transient(),
+    }
+
+
+def test_multi_yield_soil_under_ladruno_dr_linear_passes_flat() -> None:
+    """LadrunoDynamicRelaxation updates the elements in newStep(), before
+    Linear forms the residual, so the committed stress is current."""
+    ops, _mat = _soil_ops("PressureDependMultiYield", _PDMY)
+    _dr_chain(ops)
+    ops.build().emit(RecordingEmitter())
+
+
+def test_ladruno_dr_stage_passes_but_a_static_linear_stage_is_refused() -> None:
+    ops, _mat = _soil_ops("PressureDependMultiYield", _PDMY)
+    with ops.stage(name="relax") as s:
+        s.analysis(**_dr_chain(ops))
+        s.run(n_increments=1, dt=1.0)
+    ops.build().emit(RecordingEmitter())
+
+    ops2, _mat2 = _soil_ops("PressureDependMultiYield", _PDMY)
+    with ops2.stage(name="relax") as s:
+        s.analysis(**_dr_chain(ops2))
+        s.run(n_increments=1, dt=1.0)
+    with ops2.stage(name="push") as s:
+        s.analysis(**_linear_chain(ops2))
+        s.run(n_increments=1)
+    with pytest.raises(BridgeError, match=r"stage\(s\) 'push'"):
+        ops2.build().emit(RecordingEmitter())
+
+
+def test_central_difference_ladruno_linear_is_still_refused() -> None:
+    """Not exempt until its step order is checked like the DR one."""
+    ops, _mat = _soil_ops("PressureDependMultiYield", _PDMY)
+    _dr_chain(ops, ops.integrator.CentralDifferenceLadruno())
+    with pytest.raises(BridgeError, match="algorithm Linear"):
+        ops.build().emit(RecordingEmitter())

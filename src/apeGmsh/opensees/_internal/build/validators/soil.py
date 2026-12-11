@@ -20,6 +20,15 @@ run on an archival ``ops.h5`` write, so a replay of an archive declared
 with Linear is not gated; and it scans every element of the model, so a
 Linear stage that runs before the stage activating the soil elements is
 refused too (split the model, or use Newton there).
+
+Exempt: a chain whose integrator is ``LadrunoDynamicRelaxation``. Its
+``newStep()`` moves the trial displacement to ``u_{n+1}`` and calls
+``updateDomain`` before ``Linear`` forms the residual, and ``update()``
+pushes only velocity and acceleration without touching the elements
+again (fork ``LadrunoDynamicRelaxation.cpp:539-547``, ``:627-631`` at
+``303eaf008``). The cached ``getStress()`` is therefore evaluated at the
+strain that is committed: no stale stress. ``CentralDifferenceLadruno``
+is not exempt until its step order is checked the same way.
 """
 from __future__ import annotations
 
@@ -55,18 +64,29 @@ def refuse_multi_yield_soil_under_linear(
     staged: bool,
     flat_algorithms: "Sequence[object]",
     stage_chain: "Sequence[tuple[str, Sequence[object], frozenset[int]]]",
+    flat_integrator: object = None,
+    stage_integrators: "Sequence[object]" = (),
 ) -> None:
     """Raise when an ``algorithm Linear`` (a chain's own or a strategy
-    rung) can step a domain holding a multi-yield soil material."""
+    rung) can step a domain holding a multi-yield soil material, unless
+    that chain's integrator is ``LadrunoDynamicRelaxation`` (module
+    docstring). ``stage_integrators`` runs parallel to ``stage_chain``."""
     from ....analysis.algorithm import Linear
+    from ....analysis.integrator import LadrunoDynamicRelaxation
+
+    def _stale(algos: "Sequence[object]", integ: object) -> bool:
+        return (any(isinstance(a, Linear) for a in algos)
+                and not isinstance(integ, LadrunoDynamicRelaxation))
 
     if staged:
-        where = [name for name, algos, _ids in stage_chain
-                 if any(isinstance(a, Linear) for a in algos)]
+        integs = list(stage_integrators) + [None] * (
+            len(stage_chain) - len(stage_integrators))
+        where = [name for (name, algos, _ids), integ
+                 in zip(stage_chain, integs) if _stale(algos, integ)]
         where_text = f"stage(s) {', '.join(repr(w) for w in where)}"
     else:
-        where = (["flat"] if any(isinstance(a, Linear)
-                                 for a in flat_algorithms) else [])
+        where = (["flat"] if _stale(flat_algorithms, flat_integrator)
+                 else [])
         where_text = "the analysis chain"
     if not where:
         return
@@ -80,7 +100,9 @@ def refuse_multi_yield_soil_under_linear(
         f"commits a stale stress and the response collapses (about 2 % of "
         f"the Newton answer on a shaken column, whatever the constraint "
         f"handler). Use ops.algorithm.Newton(), ModifiedNewton (initial "
-        f"tangent: a cheap elastic-stage run) or KrylovNewton."
+        f"tangent: a cheap elastic-stage run) or KrylovNewton, or step "
+        f"with the fork's LadrunoDynamicRelaxation integrator, which "
+        f"updates the elements before Linear forms the residual."
     )
 
 

@@ -2119,6 +2119,11 @@ class BuiltModel:
                      frozenset(id(r) for r in st.recorder_specs))
                     for st in self.stage_records
                 ],
+                flat_integrator=next(
+                    (p for p in reversed(ordered)
+                     if isinstance(p, Integrator)), None),
+                stage_integrators=[
+                    st.integrator for st in self.stage_records],
             )
         if _emitter_is_archival:
             # ADR 0114 R5 (K1-6): the archive's declarations, joined on

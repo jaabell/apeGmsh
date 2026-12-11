@@ -169,6 +169,8 @@ def warn_stale_shell_probe_under_linear(
     staged: bool,
     flat_algorithms: "Sequence[object]",
     stage_chain: "Sequence[tuple[str, Sequence[object], frozenset[int]]]",
+    flat_integrator: object = None,
+    stage_integrators: "Sequence[object]" = (),
 ) -> None:
     """Warn once per (recorder record, class) that reads stale shell state.
 
@@ -194,7 +196,8 @@ def warn_stale_shell_probe_under_linear(
     refuse_up_soil_dimension(fem, element_plan)
     refuse_multi_yield_soil_under_linear(
         (spec for spec, _rows in element_plan), staged=staged,
-        flat_algorithms=flat_algorithms, stage_chain=stage_chain)
+        flat_algorithms=flat_algorithms, stage_chain=stage_chain,
+        flat_integrator=flat_integrator, stage_integrators=stage_integrators)
     if staged:
         linear_stages = [
             i for i, (_n, algos, _ids) in enumerate(stage_chain)
