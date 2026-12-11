@@ -529,6 +529,21 @@ test("RUN_ID is not compared when a part has none, when a part's RUN_ID_SCOPE is
   }
 });
 
+// #3272: RUN_ID and RUN_ID_SCOPE keep Python `partition_manifest`'s own trim, `strip("\x00 ")`: spaces off both
+// ends, a tab kept. Not `rstrip("\x00")` (a space kept) and not PARAM_DOMAIN's `strip()` (a tab off).
+test("#3272: RUN_ID is trimmed of spaces at both ends, never of a tab: \" run-A \" is run-A, \" run-A\\t\" is not", () => {
+  const same = scratchSet(PART, { 0: runId(" run-A ", "broadcast"), 1: runId("run-A", " broadcast ") });
+  withSet(same.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(same.dir, { recursive: true });
+  const tab = scratchSet(PART, { 0: runId(" run-A\t", "broadcast"), 1: runId("run-A", "broadcast") });
+  refuses(tab.part(1), /the parts come from different runs \(INFO@RUN_ID differs: run\.part-0\.ladruno = run-A\t, run\.part-1\.ladruno = run-A\)/);
+  rmSync(tab.dir, { recursive: true });
+  // " process " is the process scope, so the two runs are not compared.
+  const scope = scratchSet(PART, { 0: runId("run-A", " process "), 1: runId("run-B", "broadcast") });
+  withSet(scope.part(0), (s) => assert.deepEqual(Array.from(s.index.stages[0]!.nodes!.ids), [1, 2, 3]));
+  rmSync(scope.dir, { recursive: true });
+});
+
 // #2245: the set takes part 0's index, so its parts must agree on the spatial dimension,
 // resolved per part as the single-file reader does (INFO@SPATIAL_DIM, else the one
 // coordinate width). The committed parts both say 2.
@@ -603,6 +618,59 @@ test("an absent PARTITION_REDUCTION is refused, never assumed NONE; UNSUPPORTED 
     rmSync(dir, { recursive: true });
   }
 });
+
+// #3262: the text is read as Python's `_ladruno.py` `node_partition_reduction` reads it,
+// `strip("\x00 ").upper()`. Each case writes REACTION_FORCE@PARTITION_REDUCTION as a fixed-length
+// string of the case's own bytes (a variable-length write would cut at the first NUL), into part 1
+// beside part 0's committed "SUM", or into both parts. The expected verdict is what Python returns
+// for the same h5py-written bytes (the PR body holds the cross-check).
+const fixedReduction = (value: string | null) => (f: h5wasm.File) => {
+  const g = f.get(`${ON_NODES}/REACTION_FORCE`) as unknown as AttrNode & { create_attribute(n: string, v: string, shape: null, dtype: string): void };
+  setAttr(g, "PARTITION_REDUCTION", null);
+  if (value !== null) g.create_attribute("PARTITION_REDUCTION", value, null, `S${Math.max(1, Buffer.byteLength(value))}`);
+};
+const committedRFx = withSet(PART[0]!, (s) => Array.from(s.readNodalStep("stage_0", ["REACTION_FORCE/RFx"], s.index.stages[0]!.time.length - 1)[0]!));
+const reductionCases: { value: string | null; both?: boolean; verdict: "SUM" | RegExp; python: string }[] = [
+  { value: "sum", verdict: "SUM", python: "SUM" },
+  { value: " SUM", verdict: "SUM", python: "SUM" },
+  // Python reads b"\x00 SUM " and strips it to SUM; h5wasm cuts the string at its first NUL, so the
+  // viewer reads "" and refuses it by name. Stricter than Python, never a wrong sum.
+  { value: "\0 SUM \0", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "SUM" },
+  { value: "SUM\t", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\t" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\t'" },
+  { value: "SUM\n", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "SUM\\n" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises 'SUM\\n'" },
+  { value: "SUM\0\0\0", verdict: "SUM", python: "SUM" },
+  // Pins a known divergence from Python (#3347 ruling): Python reads b"SUM\x00X" and refuses it;
+  // h5wasm cuts at the first NUL, so the viewer reads SUM and cannot tell it from NUL padding.
+  // If h5wasm ever exposes the raw bytes this test should fail: then refuse the value, as Python does.
+  { value: "SUM\0X", verdict: "SUM", python: "raises 'SUM\\x00X'" },
+  { value: "", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
+  { value: "\0\0", verdict: /REACTION_FORCE@PARTITION_REDUCTION is "" in run\.part-1\.ladruno; expected one of NONE, SUM, UNSUPPORTED/, python: "raises ''" },
+  { value: null, verdict: /REACTION_FORCE has no PARTITION_REDUCTION in run\.part-1\.ladruno \(schema §7\.1\); a part set never assumes NONE/, python: "SUM, from the group name (a separate divergence)" },
+  { value: "Unsupported", both: true, verdict: /REACTION_FORCE is PARTITION_REDUCTION = UNSUPPORTED: each part holds/, python: "UNSUPPORTED" },
+];
+for (const c of reductionCases) {
+  const what = c.verdict === "SUM" ? "reads as SUM" : "is refused by name";
+  test(`#3262: REACTION_FORCE@PARTITION_REDUCTION = ${c.value === null ? "(absent)" : JSON.stringify(c.value)} ${what} (Python: ${c.python})`, () => {
+    const edit = fixedReduction(c.value);
+    const { dir, part } = scratchSet(PART, c.both ? { 0: edit, 1: edit } : { 1: edit });
+    withSet(part(0), (s) => {
+      const st = s.index.stages[0]!;
+      const n = st.nodes!;
+      const reasons = n.refused.map((r) => r.reason).join("; ");
+      if (c.verdict === "SUM") {
+        assert.deepEqual(n.components, ["DISPLACEMENT/Ux", "DISPLACEMENT/Uy", "REACTION_FORCE/RFx", "REACTION_FORCE/RFy"], reasons);
+        assert.deepEqual(n.refused, []);
+        // Summed as the committed SUM set is: the same reaction, node 2's copies added.
+        assert.deepEqual(Array.from(s.readNodalStep(st.id, ["REACTION_FORCE/RFx"], st.time.length - 1)[0]!), committedRFx);
+      } else {
+        assert.deepEqual(n.components, ["DISPLACEMENT/Ux", "DISPLACEMENT/Uy"], "the displacement still reads");
+        assert.deepEqual(n.refused.map((r) => r.component), ["REACTION_FORCE/RFx", "REACTION_FORCE/RFy"]);
+        assert.match(n.refused[0]!.reason, c.verdict);
+      }
+    });
+    rmSync(dir, { recursive: true });
+  });
+}
 
 test("#2299: a part whose node ID lists node 2 twice refuses the set at open, by name, rather than summing its two rows into node 2", () => {
   // Part 1's ids 2, 3 -> 2, 2 in both results. Unrefused, the union is 1, 2 and REACTION_FORCE (SUM)
@@ -718,7 +786,7 @@ test("pairing: parts stamped against different models pair with none, naming the
   const { dir, part } = scratchSet(PART, { 1: other });
   withSet(part(0), (s) => {
     assert.equal(s.index.lineage, null);
-    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567…, .*; part\(s\) 1 model_hash ffffffff…/);
+    assert.match(s.index.lineageReason!, /part\(s\) 0 model_hash 01234567\u2026, .*; part\(s\) 1 model_hash ffffffff\u2026/);
     assert.notEqual(pairResults(MODEL, asInfo(s)).state, "paired");
   });
   rmSync(dir, { recursive: true });

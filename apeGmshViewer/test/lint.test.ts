@@ -3,8 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, cpSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,7 @@ import * as schemaGeometry from "../src/schema/geometry.ts";
 import * as readerGeometry from "../src/reader/geometry.ts";
 import * as schemaProvenance from "../src/schema/provenance.ts";
 import * as readerProvenance from "../src/reader/provenance.ts";
+import { tempDir } from "./tmpdir.ts";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 const depcruise = join(app, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
@@ -42,7 +42,7 @@ const PLANTED = [
 ] as const;
 
 test("dependency-cruiser fails on each planted import outside the panel allow-list, and passes an allowed one", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-"));
+  const dir = tempDir("agv-lint-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -66,7 +66,7 @@ test("dependency-cruiser fails on each planted import outside the panel allow-li
 });
 
 test("dependency-cruiser fails on a ui/ module that re-exports what a panel may not reach", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-ui-"));
+  const dir = tempDir("agv-lint-ui-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -90,7 +90,7 @@ test("dependency-cruiser fails on a ui/ module that re-exports what a panel may 
 });
 
 test("dependency-cruiser fails when main reads a model outside the loader process (ADR 0137 D2, #3058)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-loader-"));
+  const dir = tempDir("agv-lint-loader-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(join(dir, "src", "main", "planted.ts"), 'import { openModel } from "../reader/node.ts";\nexport const x = openModel;\n');
@@ -104,7 +104,7 @@ test("dependency-cruiser fails when main reads a model outside the loader proces
 });
 
 test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 D10, H1)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agv-lint-tools-"));
+  const dir = tempDir("agv-lint-tools-");
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   writeFileSync(
@@ -119,7 +119,7 @@ test("dependency-cruiser fails when a tool imports outside src/tools/ (ADR 0137 
 });
 
 function plant(prefix: string, files: Record<string, string>, appends: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = tempDir(prefix);
   cpSync(join(app, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(app, "tsconfig.json"), join(dir, "tsconfig.json"));
   for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
@@ -215,15 +215,21 @@ test("dependency-cruiser fails when a main file other than the two writers impor
   assert.deepEqual(pinned, ["^src/main/combinations.ts$", "^src/main/workspace.ts$"], "H5_IN_MAIN is the two writers (VR3-c)");
 });
 
-test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c)", () => {
+test("dependency-cruiser fails when main.ts or a mode imports a reader the loader runs, and exempts import type (VR3-c, VR5-u2)", () => {
   const dir = plant(
     "agv-lint-main-reads-",
-    { "src/main/modes/planted.ts": 'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nexport const x = [openLineage, null as unknown as UserRead];\n' },
+    {
+      "src/main/modes/planted.ts":
+        'import { openLineage } from "../loader/zones.ts";\nimport type { UserRead } from "../../reader/userFile.ts";\nimport type { ResultsHost } from "../results.ts";\n' +
+        "export const x = [openLineage, null as unknown as UserRead, null as unknown as ResultsHost];\n",
+    },
     {
       "src/main/main.ts":
         '\nimport { readUserSet as plantedUserSet } from "../reader/userFile.ts";\nimport { readCaseValues as plantedCase } from "../reader/userSpectra.ts";\nimport { closeHandlesOn as plantedClose } from "../reader/h5open.ts";\n' +
         'import { readGeometry as plantedGeometry } from "../reader/geometry.ts";\nimport { readWorkspaceFile as plantedWorkspace } from "../reader/workspace.ts";\n' +
-        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace];\n",
+        // VR5-u2 (#3240): main/results.ts wraps a reader (ResultsHost); main constructing one is a read in main.
+        'import { ResultsHost as plantedHost } from "./results.ts";\n' +
+        "export const plantedReads = [plantedUserSet, plantedCase, plantedClose, plantedGeometry, plantedWorkspace, plantedHost];\n",
     },
   );
   const r = cruise(dir);
@@ -234,7 +240,17 @@ test("dependency-cruiser fails when main.ts or a mode imports a reader the loade
   assert.match(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/loader\/zones\.ts/);
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/reader\/userFile\.ts/, "import type is exempt");
   assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/(combinations|loader\/)/, "the writer and the loader read");
-  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 6);
+  assert.match(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/main\/results\.ts/, "main constructing ResultsHost is a read in main (VR5-u2)");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/modes\/planted\.ts → src\/main\/results\.ts/, "import type of main/results.ts is exempt");
+  assert.doesNotMatch(r.out, /main-reads-in-loader: src\/main\/main\.ts → src\/main\/compareStages\.ts/, "compareStages.ts holds no reader");
+  assert.equal(r.out.match(/error main-reads-in-loader:/g)?.length, 7);
+});
+
+test("dependency-cruiser passes main.ts importing only types from main/results.ts (VR5-u2)", () => {
+  const dir = plant("agv-lint-main-results-type-", {}, { "src/main/main.ts": '\nimport type { ResultsHost as PlantedHost } from "./results.ts";\nexport type PlantedHostType = PlantedHost;\n' });
+  const r = cruise(dir);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /main-reads-in-loader/);
 });
 
 test("dependency-cruiser fails when a panel newly reaches a reader module transitively (VR0 A5)", () => {

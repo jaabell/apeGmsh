@@ -60,6 +60,7 @@
 import { PARTICLES_UNREAD } from "../schema/results.ts";
 import type { LineStationComponent } from "../schema/lineStation.ts";
 import { parseDeclaredUnits, UNIT_SYSTEM_IDS } from "../schema/units.ts";
+import { partFileOf } from "../schema/partFile.ts";
 import type { UnitSystemId } from "../state/types.ts";
 import { LadrunoLayers } from "./ladrunoLayers.ts";
 import { layerComponentOf, parseVariantGroup, plusLayersOf, reduceLayers, variantGroupsOf } from "./layerVariants.ts";
@@ -71,7 +72,7 @@ import { readColumnsBySlab } from "./ladrunoNodal.ts";
 import { isH5Error, LadrunoParticles, particleEvidence, type PCtors, type PGroup } from "./ladrunoParticles.ts";
 import type { ElementIds, NodalInfo, ResultsH5, StageInfo } from "./results.ts";
 import { openH5ByRule, type H5RuleOpenable, type OpenStep } from "./h5open.ts";
-import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimEndNulAndWhitespace, trimNulAndSpace } from "./h5util.ts";
+import { checkStep, H5T_FLOAT, H5T_INTEGER, isDataset, isGroup, oneValue, toFloat64, trimNulAndSpace } from "./h5util.ts";
 import { LadrunoError, LadrunoMissingError, type LGroup, type LDataset, type LFile, type LadrunoLineage, type LadrunoMode, type LadrunoLineStationSlab, type LadrunoLineStationStep, type LadrunoLocalAxes, type LadrunoSpringStep, type LadrunoHingeStep, type LadrunoHingeHistory, type HingeBucket, type SpringBucket, type Column } from "./ladrunoTypes.ts";
 import { PROVENANCE_ATTRS, type ProvenanceAttr, PROVENANCE_JSON_LISTS, type ProvenanceFact, type LadrunoProvenance, provenanceFact, lineageOf, jsonStringList } from "./ladrunoProvenance.ts";
 import { HINGE_TOKEN, HINGE_COLUMNS, HINGE_RANGE_MAX_VALUES, hingeColumnsOf } from "./ladrunoHinges.ts";
@@ -92,22 +93,6 @@ export const LADRUNO_PARTICLES_MINOR = 2;
 /** The `INFO@FORMAT_VERSION` values this reader opens; equal to Python's `LADRUNO_SUPPORTED_FORMAT_VERSIONS`. */
 export const LADRUNO_SUPPORTED_FORMAT_VERSIONS: readonly number[] = [1] as const;
 
-/**
- * A partitioned run's part file (fork schema "File identity", D5): the schema's regex
- * exactly, case-sensitive (owner ruling 2026-12-03, #3163), as Python's
- * `_ladruno_multi` reads it; the fork writes the suffix in lower case. The viewer's
- * one copy: reader/ladrunoParts.ts and main/pairing.ts read it through `partFileOf`.
- */
-const PART_FILE = /^(?<stem>.+?)\.part-(?<idx>\d+)\.ladruno$/;
-
-/** The stem and index of a part file's base name (no directory), or null when `base` is not one. */
-export function partFileOf(base: string): { stem: string; index: number } | null {
-  const m = PART_FILE.exec(base);
-  return m ? { stem: m.groups!.stem!, index: Number(m.groups!.idx) } : null;
-}
-
-/** The name of part `index` of `stem`'s set, as the fork writes it. */
-export const partFileName = (stem: string, index: number): string => `${stem}.part-${index}.ladruno`;
 const STAGE_PREFIX = "MODEL_STAGE[";
 const STAGE_NAME = /^MODEL_STAGE\[(\d+)\]$/;
 /** Ladruno `KIND` → stage kind; `eigen` is static (see the header). */
@@ -422,15 +407,23 @@ export class LadrunoFile {
 
   /**
    * The `PARTITION_REDUCTION` text of the ON_NODES group that holds `component`
-   * (schema §7.1), trimmed, or null when the group has none. Not checked here:
-   * reader/ladrunoParts.ts refuses an absent or unknown value by name.
+   * (schema §7.1), or null when the group has none. Read as Python's
+   * `_ladruno.py` `node_partition_reduction` reads it: NULs and spaces off both
+   * ends, then upper case (`strip("\x00 ").upper()`), so a tab or newline stays
+   * and is refused (#3262). h5wasm cuts a string at its first NUL and does not
+   * expose the raw bytes, so two cases differ from Python: a leading NUL reads as
+   * "" and is refused by name, where Python reads past it; an interior NUL reads
+   * as the text before it (`b"SUM\x00X"` reads as SUM), where Python refuses it.
+   * h5wasm cannot tell that value from NUL padding (`b"SUM\x00\x00"`), so the
+   * viewer cannot refuse it without refusing valid files (#3347 ruling).
+   * Not checked here: reader/ladrunoParts.ts refuses an absent or unknown value by name.
    */
   nodalReduction(stageId: string, component: string): string | null {
     const col = this.column(this.stage(stageId), component);
     const at = col.path.indexOf("/ON_NODES/");
     const group = this.f.get(col.path.slice(0, col.path.indexOf("/", at + "/ON_NODES/".length)));
     const attr = (group as unknown as LGroup | null)?.attrs["PARTITION_REDUCTION"];
-    return attr === undefined ? null : trimEndNulAndWhitespace(String(oneValue(attr.value)));
+    return attr === undefined ? null : trimNulAndSpace(String(oneValue(attr.value))).toUpperCase();
   }
 
   close(): void {
@@ -1519,7 +1512,6 @@ export class LadrunoFile {
       parseBucketBlocks: (bucket) => this.parseBucketBlocks(bucket),
       localAxesReads: (warningsOut) => this.localAxesReads(warningsOut),
       intsAsNumbers,
-      optionalText,
     };
   }
 
@@ -1574,7 +1566,7 @@ function optionalInt(g: LGroup, key: string): number | null {
   return v;
 }
 
-/** A text attribute, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
+/** `INFO@RUN_ID` or `@RUN_ID_SCOPE`, trimmed of NULs and spaces as Python's `partition_manifest` does, or null when absent. */
 const optionalText = (g: LGroup, key: string): string | null => (g.attrs[key] === undefined ? null : trimNulAndSpace(String(oneValue(g.attrs[key]!.value))));
 
 function sameValues(a: Float64Array, b: Float64Array): boolean {
