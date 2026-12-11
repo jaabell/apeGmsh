@@ -11786,6 +11786,37 @@ class apeSees(
                 "hand it to a supported element's damp= kwarg. There is no "
                 "global -damp.",
             )
+        # A region attach reaches every element on its groups, and an
+        # element class without ``setDamping`` (no ``damp`` field here:
+        # the tetrahedra, among others) takes the object as a no-op with
+        # only a warning from OpenSees. Refuse it so a run does not
+        # silently go undamped.
+        import dataclasses
+
+        records = [
+            *self._damping_attach_records,
+            *(r for st in self._stage_records
+              for r in st.damping_attach_records),
+        ]
+        for rec in records:
+            refused = sorted({
+                f"{type(p).__name__} on {p.pg!r}"
+                for p in self._primitives
+                if isinstance(p, Element)
+                and getattr(p, "pg", None) in rec.on
+                and "damp" not in {
+                    f.name for f in dataclasses.fields(type(p))}
+            })
+            if refused:
+                raise BridgeError(
+                    f"ops.damping.{type(rec.prim).__name__.lower()}"
+                    f"(on={list(rec.on)!r}): {', '.join(refused)} cannot "
+                    "take a damping object (the element class does not "
+                    "implement setDamping), so OpenSees would attach it as "
+                    "a no-op and the elements would run undamped. Narrow "
+                    "on= to groups of elements that accept damp=, or damp "
+                    "these with ops.damping.rayleigh.",
+                )
 
     def _check_explicit_solver_compat(self) -> None:
         """Guard the explicit integrator / linear-system / mass pairings.
