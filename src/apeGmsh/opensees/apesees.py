@@ -3840,6 +3840,7 @@ class BuiltModel:
         # model-level ``fix`` tier plus the stage history.
         fix_plan_by_rank, ghost_sp_ops = self._bucket_fix_targets_by_rank(
             node_owners,
+            inferred_ndf=inferred_ndf,
             by_node=(
                 _fem_has_mp_constraints(self.fem)
                 or bool(contact_lines_by_rank)
@@ -3951,7 +3952,8 @@ class BuiltModel:
                 for fix_rec, fix_nodes in fix_plan_by_rank.get(rank, ()):
                     decl_cursor.open(fix_rec)
                     for nid in fix_nodes:
-                        emitter.fix(nid, *fix_rec.dofs)
+                        emitter.fix(nid, *fit_fix_mask(
+                            fix_rec.dofs, int(eff_ndf.get(nid, self.ndf))))
                 for mass_rec, mass_nodes in mass_plan_by_rank.get(rank, ()):
                     decl_cursor.open(mass_rec)
                     for nid in mass_nodes:
@@ -4481,7 +4483,8 @@ class BuiltModel:
                 )
             for _frec, _fnid in fix_targets:
                 stage_sp_delta.setdefault(_fnid, []).append(
-                    ("fix", _frec.dofs),
+                    ("fix", fit_fix_mask(
+                        _frec.dofs, int(inferred_ndf.get(_fnid, self.ndf)))),
                 )
             # A ghost DECLARED in this stage replays everything its owner
             # has done up to and including this stage.
@@ -4686,7 +4689,9 @@ class BuiltModel:
                         decl_cursor = self._decl_cursor(emitter)
                         for fix_rec, nid in rank_fix:
                             decl_cursor.open(fix_rec)
-                            emitter.fix(nid, *fix_rec.dofs)
+                            emitter.fix(nid, *fit_fix_mask(
+                                fix_rec.dofs,
+                                int(inferred_ndf.get(nid, self.ndf))))
                         # A ghost replay is no declaration's own call: the
                         # archive gives its row the owner's declaration
                         # when the owner's fix replicates it (K1-6).
@@ -6082,6 +6087,7 @@ class BuiltModel:
 
     def _bucket_fix_targets_by_rank(
         self, node_owners: "NodePartitionOwners", *, by_node: bool = False,
+        inferred_ndf: "dict[int, int] | None" = None,
     ) -> "tuple[dict[int, list[tuple[FixRecord, list[int]]]], dict[int, list[Any]]]":
         """Resolve every global fix record's targets ONCE and bucket by rank.
 
@@ -6119,12 +6125,16 @@ class BuiltModel:
         """
         out: "dict[int, list[tuple[FixRecord, list[int]]]]" = {}
         fix_by_node: "dict[int, list[Any]]" = {}
+        eff = inferred_ndf or {}
         for rec in self.fix_records:
             per_rank: "dict[int, list[int]]" = {}
             for node_tag in self._resolve_node_target(rec.pg, rec.nodes):
                 nid = int(node_tag)
                 if by_node:
-                    fix_by_node.setdefault(nid, []).append(("fix", rec.dofs))
+                    # Padded like the owner's own line: a ghost replay
+                    # is a ``fix`` OpenSees reads at the node's ndf.
+                    fix_by_node.setdefault(nid, []).append(("fix", fit_fix_mask(
+                        rec.dofs, int(eff.get(nid, self.ndf)))))
                 for rank in node_owners.get(nid, ()):
                     per_rank.setdefault(rank, []).append(nid)
             for rank, nodes_list in per_rank.items():
