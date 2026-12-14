@@ -4561,8 +4561,8 @@
       "symbol": "ops.system.BandSPD"
     },
     "ops.system.Diagonal": {
-      "doc": "``system Diagonal`` — direct diagonal solver.",
-      "signature": "Diagonal() -> 'Diagonal'",
+      "doc": "``system Diagonal [-lumped]`` — direct diagonal solver.",
+      "signature": "Diagonal(*, lumped: 'bool' = False) -> 'Diagonal'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.system.Diagonal"
     },
@@ -4573,8 +4573,8 @@
       "symbol": "ops.system.FullGeneral"
     },
     "ops.system.MPIDiagonal": {
-      "doc": "``system MPIDiagonal`` — distributed diagonal solver.",
-      "signature": "MPIDiagonal() -> 'MPIDiagonal'",
+      "doc": "``system MPIDiagonal [-lumped]`` — distributed diagonal solver.",
+      "signature": "MPIDiagonal(*, lumped: 'bool' = False) -> 'MPIDiagonal'",
       "skill": "references/opensees-bridge.md",
       "symbol": "ops.system.MPIDiagonal"
     },

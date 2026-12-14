@@ -520,19 +520,43 @@ class SparseSYM(LinearSystem):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Diagonal(LinearSystem):
-    """``system Diagonal`` — direct diagonal solver.
+    """``system Diagonal [-lumped]`` — direct diagonal solver.
 
     The system paired with explicit time integration
-    (``CentralDifference`` / Ladruno ``ExplicitBathe`` family): it
-    inverts a lumped, diagonal mass matrix element-wise, with no global
-    factorization. It only uses the diagonal of the assembled matrix, so
-    it is **not** valid for static / implicit analysis (a coupled
-    stiffness solve will fail to converge).
+    (``CentralDifference`` / Ladruno ``ExplicitBathe`` family): it keeps
+    one entry per equation and divides by it, with no global
+    factorization. It is **not** valid for static / implicit analysis (a
+    coupled stiffness solve will fail to converge).
+
+    What that entry is depends on ``lumped``:
+
+    * ``False`` (default, no flag): the diagonal ``M_ii`` of each
+      element's mass matrix. Correct for elements that already return a
+      lumped mass (``FourNodeQuad``, ``Tri31``, ``LadrunoBrick`` with
+      ``lumped=True``, ...). For an element that returns a consistent
+      mass (``stdBrick``, ``FourNodeTetrahedron``) it drops the
+      off-diagonal mass: an 8-node brick keeps 8/27 of its mass and a
+      4-node tet 1/4, so waves travel too fast. Nothing fails, and the
+      energy balance still closes.
+    * ``True`` (``-lumped``): the row sum of each element matrix, which
+      lumps a linear element's consistent mass correctly. Do not use it
+      on quadratic elements: the row sums of a ``TenNodeTetrahedron``'s
+      consistent mass are negative at the corner nodes. In stock Tcl
+      before OpenSees commit ``a762ee0a1`` (2026-11-27) the flag was
+      accepted and ignored; Python and the Ladruno fork honour it.
+
+    A row sum also applies to any damping matrix the integrator adds to
+    the system, e.g. stiffness-proportional Rayleigh damping.
     """
+
+    lumped: bool = False
 
     def _emit(self, emitter: "Emitter", tag: int) -> None:
         _ = tag
-        emitter.system("Diagonal")
+        if self.lumped:
+            emitter.system("Diagonal", "-lumped")
+        else:
+            emitter.system("Diagonal")
 
     def dependencies(self) -> tuple[Primitive, ...]:
         return ()
@@ -550,11 +574,21 @@ class MPIDiagonal(LinearSystem):
     ``OpenSeesMP``. Only available in OpenSees builds with
     ``_PARALLEL_INTERPRETERS``; a serial build falls back to the plain
     diagonal solver. Emission works on any build.
+
+    ``lumped`` emits ``-lumped`` and means the same as on
+    :class:`Diagonal`: row sums of the element matrices instead of their
+    diagonals. Use it for elements with consistent mass (``stdBrick``,
+    ``FourNodeTetrahedron``).
     """
+
+    lumped: bool = False
 
     def _emit(self, emitter: "Emitter", tag: int) -> None:
         _ = tag
-        emitter.system("MPIDiagonal")
+        if self.lumped:
+            emitter.system("MPIDiagonal", "-lumped")
+        else:
+            emitter.system("MPIDiagonal")
 
     def dependencies(self) -> tuple[Primitive, ...]:
         return ()

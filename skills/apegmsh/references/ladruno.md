@@ -100,7 +100,10 @@ build (it's just an `integrator <Type> ...` line); the fork is required only to
 *run* the deck — stock OpenSees raises "unknown integrator" at `ops.analyze(...)`.
 Defaults: Bathe `p∈(0,1)`=0.54, LNVD `alpha∈[0,1)`=0.80; `lump` defaults to RowSum
 on the Bathe schemes and Diagonal on CentralDifferenceLadruno (omit to inherit).
-Pair with `ops.system.Diagonal()` (lumped diagonal mass) for explicit runs.
+Pair with `ops.system.Diagonal()` for explicit runs, and `Diagonal(lumped=True)`
+(`-lumped`, row sums) when the solids carry consistent mass (`stdBrick`,
+`FourNodeTetrahedron`). `lump=` on the integrator only feeds its `dt_cr` estimate;
+it does not change the assembled mass.
 
 ## LadrunoShellModifier (cracked-section stiffness for shells)
 
@@ -675,6 +678,11 @@ re-raises a non-zero `analyze` as `RuntimeError` instead of returning it silentl
 - an explicit integrator + a non-diagonal system → **`OpenSeesExplicitSolverWarning`**:
   correct but factors the full mass each step (loses the O(N) point of explicit).
   `Diagonal` (lumped) is the right pairing.
+- an explicit integrator + `Diagonal`/`MPIDiagonal` without `lumped=True` over
+  `stdBrick` / `FourNodeTetrahedron` → **`OpenSeesDiagonalMassWarning`**: only `M_ii`
+  is kept (8/27 of a hex's mass, 1/4 of a tet's), so waves run too fast and
+  nothing fails. `TenNodeTetrahedron` warns either way: `-lumped` gives its corner
+  nodes negative mass.
 
 The `.ladruno` recorder **does** write `MODEL/LOCAL_AXES` (per-class quaternion
 `FRAME`) for beams — unlike vanilla `.mpco`, which omits beam local axes. Don't

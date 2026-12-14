@@ -354,6 +354,26 @@ class OpenSeesExplicitSolverWarning(UserWarning):
     """
 
 
+class OpenSeesDiagonalMassWarning(UserWarning):
+    """Emitted when an explicit run's diagonal system misreads element mass.
+
+    ``system Diagonal`` / ``MPIDiagonal`` without ``-lumped`` keeps only
+    ``M_ii`` of each element mass, so an element with consistent mass
+    (``stdBrick``, ``FourNodeTetrahedron``) loses most of it and waves
+    travel too fast, with no error. With ``-lumped`` a
+    ``TenNodeTetrahedron`` gets negative corner masses. A warning rather
+    than a refusal: the model may carry no density on those elements.
+    """
+
+
+#: Element classes whose mass matrix is consistent (full), read from the
+#: OpenSees sources: Brick.cpp massType 0 (the default) and the one- and
+#: four-point inertia loops of the 4- and 10-node tets. FourNodeQuad,
+#: Tri31 and SixNodeTri lump their mass already.
+_LINEAR_CONSISTENT_MASS = frozenset({"stdBrick", "FourNodeTetrahedron"})
+_QUADRATIC_CONSISTENT_MASS = frozenset({"TenNodeTetrahedron"})
+
+
 # Sentinel for "argument not supplied" on ``default_orientation``.
 # Using a sentinel (rather than ``None``) lets the user EXPLICITLY pass
 # ``None`` to disable the auto-default (typical for 2D models, where
@@ -11826,11 +11846,18 @@ class apeSees(
         * **RAISE** (silently-wrong): ``Diagonal`` / ``MPIDiagonal`` solves
           only the diagonal of the assembled matrix, so an element with
           *consistent* mass (``c_mass=True``) would have its off-diagonal
-          mass dropped with no error — wrong results. apeGmsh cannot reach
-          OpenSees' ``-lumped`` row-sum salvage, so this is a hard error.
+          mass dropped with no error — wrong results. ``lumped=True``
+          does not lift it: the flagged elements are trusses and beams,
+          and a row sum over a beam's consistent mass adds rotational
+          terms into the translational mass. Drop ``c_mass`` instead.
         * **WARN** (correct-but-slow): an explicit integrator paired with a
           non-diagonal system factors the full mass every step, losing the
           ``O(N)`` explicit advantage.
+        * **WARN** (:class:`OpenSeesDiagonalMassWarning`): an explicit
+          integrator with a diagonal system over elements whose mass is
+          consistent by default: without ``lumped=True`` linear ones lose
+          mass, and with it ``TenNodeTetrahedron`` gets negative corner
+          masses.
         """
         from .analysis.system import Diagonal, MPIDiagonal
 
@@ -11859,6 +11886,8 @@ class apeSees(
         integrator = next(
             (p for p in self._primitives if isinstance(p, Integrator)), None,
         )
+        if _is_explicit_integrator(integrator) and is_diagonal:
+            self._warn_diagonal_mass(system)
         if (
             _is_explicit_integrator(integrator)
             and system is not None
@@ -11873,6 +11902,40 @@ class apeSees(
                 "diagonal mass) for explicit runs.",
                 OpenSeesExplicitSolverWarning,
                 stacklevel=3,
+            )
+
+    def _warn_diagonal_mass(self, system: "LinearSystem") -> None:
+        """Warn when a diagonal system misreads consistent element mass."""
+        import warnings as _warnings
+        lumped = bool(getattr(system, "lumped", False))
+        names = {type(p).__name__ for p in self._primitives
+                 if isinstance(p, Element)}
+        sys_name = type(system).__name__
+        if not lumped and names & _LINEAR_CONSISTENT_MASS:
+            found = ", ".join(sorted(names & _LINEAR_CONSISTENT_MASS))
+            _warnings.warn(
+                f"system {sys_name} keeps only the diagonal of each element "
+                f"mass, but {found} use consistent mass: an 8-node brick "
+                "keeps 8/27 of its mass and a 4-node tet 1/4, so waves "
+                "travel too fast and nothing fails. Use "
+                f"ops.system.{sys_name}(lumped=True) to emit -lumped "
+                "(row sums).",
+                OpenSeesDiagonalMassWarning,
+                stacklevel=4,
+            )
+        quad = names & _QUADRATIC_CONSISTENT_MASS
+        if quad:
+            found = ", ".join(sorted(quad))
+            fix = ("its corner row sums are negative, so the corner nodes "
+                   "get negative mass" if lumped else
+                   "the diagonal drops part of its mass, and -lumped would "
+                   "give its corner nodes negative mass")
+            _warnings.warn(
+                f"system {sys_name} with {found}: {fix}. A diagonal system "
+                "has no correct reading of this element's consistent mass; "
+                "use an element with a lumped mass for explicit runs.",
+                OpenSeesDiagonalMassWarning,
+                stacklevel=4,
             )
 
     def _warn_if_unguarded_explicit_run(self) -> None:

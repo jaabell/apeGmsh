@@ -389,23 +389,29 @@ class _SystemNS(_BridgeNamespace):
         """``system SparseSYM`` — symmetric sparse direct solver."""
         return self._bridge._register(SparseSYM())
 
-    def Diagonal(self) -> Diagonal:
-        """``system Diagonal`` — direct diagonal solver.
+    def Diagonal(self, *, lumped: bool = False) -> Diagonal:
+        """``system Diagonal [-lumped]`` — direct diagonal solver.
 
         The system for explicit time integration (``CentralDifference``
-        / Ladruno ``ExplicitBathe`` family) — inverts a lumped diagonal
-        mass element-wise. Not valid for static / implicit analysis.
+        / Ladruno ``ExplicitBathe`` family). Not valid for static /
+        implicit analysis. Without ``lumped`` it keeps only the diagonal
+        of each element's mass, which drops most of the mass of a
+        consistent-mass element (``stdBrick``, ``FourNodeTetrahedron``);
+        ``lumped=True`` emits ``-lumped`` and uses row sums instead. Not
+        for quadratic elements (``TenNodeTetrahedron``), whose corner
+        row sums are negative. See :class:`~apeGmsh.opensees.analysis.Diagonal`.
         """
-        return self._bridge._register(Diagonal())
+        return self._bridge._register(Diagonal(lumped=lumped))
 
-    def MPIDiagonal(self) -> MPIDiagonal:
-        """``system MPIDiagonal`` — distributed diagonal solver.
+    def MPIDiagonal(self, *, lumped: bool = False) -> MPIDiagonal:
+        """``system MPIDiagonal [-lumped]`` — distributed diagonal solver.
 
-        Parallel counterpart of :meth:`Diagonal`. Only available in
-        OpenSees builds with ``_PARALLEL_INTERPRETERS`` (e.g.
-        ``OpenSeesMP``); a serial build falls back to the plain diagonal.
+        Parallel counterpart of :meth:`Diagonal`, with the same
+        ``lumped`` flag. Only available in OpenSees builds with
+        ``_PARALLEL_INTERPRETERS`` (e.g. ``OpenSeesMP``); a serial build
+        falls back to the plain diagonal.
         """
-        return self._bridge._register(MPIDiagonal())
+        return self._bridge._register(MPIDiagonal(lumped=lumped))
 
     def ParallelProfileSPD(self) -> ParallelProfileSPD:
         """``system ParallelProfileSPD`` — distributed skyline SPD.

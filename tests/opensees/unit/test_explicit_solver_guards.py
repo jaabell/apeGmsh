@@ -11,6 +11,7 @@ only scan the registered primitives. From the explicit-dynamics design review:
 """
 from __future__ import annotations
 
+import warnings
 from typing import cast
 from unittest.mock import MagicMock
 
@@ -18,7 +19,10 @@ import pytest
 
 from apeGmsh.opensees import apeSees
 from apeGmsh.opensees._internal.build.errors import BridgeError
-from apeGmsh.opensees.apesees import OpenSeesExplicitSolverWarning
+from apeGmsh.opensees.apesees import (
+    OpenSeesDiagonalMassWarning,
+    OpenSeesExplicitSolverWarning,
+)
 
 
 def _make_ops() -> apeSees:
@@ -123,3 +127,70 @@ class TestUnguardedExplicitWarn:
         with warnings.catch_warnings():
             warnings.simplefilter("error", OpenSeesExplicitSolverWarning)
             ops._warn_if_unguarded_explicit_run()
+
+
+# ---------------------------------------------------------------------------
+# explicit + diagonal system over consistent-mass solids -> warning
+# ---------------------------------------------------------------------------
+
+def _solid(ops: apeSees, kind: str) -> None:
+    mat = ops.nDMaterial.ElasticIsotropic(E=1e8, nu=0.3, rho=2000.0)
+    getattr(ops.element, kind)(pg="Soil", material=mat)
+
+
+class TestDiagonalConsistentMassWarns:
+    @pytest.mark.parametrize("kind", ["stdBrick", "FourNodeTetrahedron"])
+    @pytest.mark.parametrize("system", ["Diagonal", "MPIDiagonal"])
+    def test_unlumped_diagonal_warns(self, kind: str, system: str) -> None:
+        ops = _make_ops()
+        _solid(ops, kind)
+        getattr(ops.system, system)()
+        ops.integrator.CentralDifference()
+        with pytest.warns(OpenSeesDiagonalMassWarning,
+                          match=rf"{kind}.*lumped=True"):
+            ops._check_explicit_solver_compat()
+
+    @pytest.mark.parametrize("kind", ["stdBrick", "FourNodeTetrahedron"])
+    def test_lumped_diagonal_silent(self, kind: str) -> None:
+        ops = _make_ops()
+        _solid(ops, kind)
+        ops.system.Diagonal(lumped=True)
+        ops.integrator.CentralDifference()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OpenSeesDiagonalMassWarning)
+            ops._check_explicit_solver_compat()
+
+    def test_implicit_integrator_silent(self) -> None:
+        # Dynamic relaxation and other non-explicit users of Diagonal use
+        # a fictitious mass; the element mass reading does not matter.
+        ops = _make_ops()
+        _solid(ops, "stdBrick")
+        ops.system.Diagonal()
+        ops.integrator.LadrunoDynamicRelaxation()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OpenSeesDiagonalMassWarning)
+            ops._check_explicit_solver_compat()
+
+    def test_lumped_mass_quad_silent(self) -> None:
+        ops = _make_ops()
+        mat = ops.nDMaterial.ElasticIsotropic(E=1e8, nu=0.3, rho=2000.0)
+        ops.element.FourNodeQuad(pg="Soil", material=mat, thickness=1.0)
+        ops.system.Diagonal()
+        ops.integrator.CentralDifference()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OpenSeesDiagonalMassWarning)
+            ops._check_explicit_solver_compat()
+
+    @pytest.mark.parametrize(("lumped", "match"), [
+        (True, "negative mass"),
+        (False, "drops part of its mass"),
+    ])
+    def test_ten_node_tet_warns_either_way(
+        self, lumped: bool, match: str,
+    ) -> None:
+        ops = _make_ops()
+        _solid(ops, "TenNodeTetrahedron")
+        ops.system.Diagonal(lumped=lumped)
+        ops.integrator.CentralDifference()
+        with pytest.warns(OpenSeesDiagonalMassWarning, match=match):
+            ops._check_explicit_solver_compat()

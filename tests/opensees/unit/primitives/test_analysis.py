@@ -429,6 +429,13 @@ def test_system_emit_records_token(
     assert e.calls == [("system", (token,), {})]
 
 
+@pytest.mark.parametrize("cls", [Diagonal, MPIDiagonal])
+def test_diagonal_systems_emit_lumped_flag(cls: type) -> None:
+    e = RecordingEmitter()
+    cls(lumped=True)._emit(e, tag=1)
+    assert e.calls == [("system", (cls.__name__, "-lumped"), {})]
+
+
 @pytest.mark.parametrize(
     "cls",
     [
