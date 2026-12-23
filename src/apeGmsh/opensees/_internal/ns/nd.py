@@ -779,6 +779,7 @@ class _NDMaterialNS(_BridgeNamespace):
         cdf: float = 0.0,
         implex: bool = False,
         tangent: str = "secant",
+        crack_planes: tuple[int, int, float] | None = None,
         units: str = "MPa-mm-N",
         implex_report: Literal["implicit", "explicit"] = "implicit",
         name: str | None = None,
@@ -796,7 +797,8 @@ class _NDMaterialNS(_BridgeNamespace):
             ASDConcrete3D.from_fc(
                 E=E, v=v, fc=fc, ft=ft, Gf=Gf, Gc=Gc, lch_ref=lch_ref,
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
-                tangent=tangent, units=units, implex_report=implex_report,
+                tangent=tangent, crack_planes=crack_planes, units=units,
+                implex_report=implex_report,
             ),
             name=name,
         )
@@ -823,6 +825,7 @@ class _NDMaterialNS(_BridgeNamespace):
         implex_alpha: float = 1.0,
         tangent: str = "secant",
         implex_report: Literal["implicit", "explicit"] = "implicit",
+        crack_planes: tuple[int, int, float] | None = None,
         name: str | None = None,
     ) -> _ASDConcrete3DCls:
         """Register an :class:`ASDConcrete3D` from the STKO preset parameters.
@@ -839,6 +842,7 @@ class _NDMaterialNS(_BridgeNamespace):
                 rho=rho, Kc=Kc, eta=eta, cdf=cdf, implex=implex,
                 implex_alpha=implex_alpha, tangent=tangent,
                 implex_report=implex_report,
+                crack_planes=crack_planes,
             ),
             name=name,
         )
