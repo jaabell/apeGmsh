@@ -211,6 +211,16 @@ non-simplex and higher-order hosts into linear sub-tris / sub-tets
 using corner nodes only, then dispatches to the existing C++
 `ASDEmbeddedNodeElement` (which accepts 3- or 4-node retained sets).
 
+A node embedded in a face that is not horizontal gets a fourth retained
+node, a corner of the solid behind the face, because the element's
+three-node form uses wrong weights there. A shell host has no such
+corner: the build stops and names the constraint. Set `rotational=True`
+if the embedded nodes have 6 DOFs: that form is right without a solid.
+Otherwise use `g.constraints.tie(..., enforce="equation")`, which ties
+translations only. Between shells,
+`rotational=True` softens once the host elements are smaller than the shell
+thickness ([Constraints guide](../concepts/constraints.md)).
+
 | Gmsh etype       | Code  | Host-side decomposition                                  |
 | ---------------- | ----- | -------------------------------------------------------- |
 | tri3 (CST)       | 2     | identity (1 tri per host)                                |
@@ -281,8 +291,8 @@ one for the 3D part.
 #### Off-host fail-loud
 
 An embedded node that falls outside every host sub-element by more
-than `EmbeddedDef.tolerance` (default `1.0` from the factory; the
-class default is `0.0` for strictly-inside) raises naming the
+than `tolerance` (default `0.0`, strictly inside, on the factory,
+`EmbeddedDef` and `Assembly.embedded` alike) raises naming the
 offending slave node and its barycentric excess. Either fix the
 geometry / mesh so the embed lies inside the host, or widen
 `tolerance=` explicitly if extrapolation is intentional.

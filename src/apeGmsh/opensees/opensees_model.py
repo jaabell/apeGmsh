@@ -1160,6 +1160,7 @@ class OpenSeesModel(_WeakReferenceable):
         from ._internal.compose import (
             refuse_archived_partly_fixed_diaphragms,
             refuse_archived_stage_routes,
+            warn_archived_tie_weights,
         )
 
         refuse_archived_partly_fixed_diaphragms(
@@ -1187,6 +1188,10 @@ class OpenSeesModel(_WeakReferenceable):
             # A partitioned archive that cannot tell a ghost's SP rows
             # from a stage's own refuses here too.
             self._deck_stages()
+        warn_archived_tie_weights(
+            ndm=self._ndm, fem=self._fem, nodes_ndf=self.nodes_ndf,
+            ndf=self._ndf, mp_constraints=self._mp_constraints,
+            stages=self._stages)
         if target == "tcl":
             return self._build_text("tcl", out, flat=flat)
         if target == "py":

@@ -35,7 +35,13 @@ import numpy as np
 
 from .._internal.analyze_rc import check_analyze_rc
 from .._internal.build.errors import BridgeError
+from .._internal.build.fork_types import (
+    TET10_STOCK_MESSAGE,
+    UNSTAMPED_FORK_NOTE,
+    integrator_stock_message,
+)
 from .._internal.build.stage_emit import (
+    ASDSHELL_PDELTA_GUARD,
     ASDSHELL_PDELTA_MESSAGE,
     BEAM3D_PARTIAL_LOAD_GUARD,
     BEAM3D_PARTIAL_LOAD_MESSAGE,
@@ -43,16 +49,14 @@ from .._internal.build.stage_emit import (
     FORCE_BEAM_PARTIAL_LOAD_MESSAGE,
     LADRUNO_NODE_REGION_GUARD,
     MD_STATIC_RESET_GUARD,
+    MEMBRANE_WP208_GUARD,
     MEMBRANE_WP208_MESSAGE,
     Beam3dPartialLoadTargets,
     StageFlagResetWatch,
     SweptMaterialReach,
     engine_has_capability,
-    fork_build_has_beam3d_partial_load,
-    fork_build_has_force_beam_partial_load,
+    fork_build_passes,
     stock_version_has_force_beam_partial_load,
-    fork_build_has_c83,
-    fork_build_has_membrane_wp208,
     is_asdshell_p_delta,
     is_membrane_wp208,
 )
@@ -539,24 +543,12 @@ def _fork_element_required(ele_type: str) -> str:
     )
 
 
-def _fork_integrator_required(i_type: str) -> str:
-    return (
-        f"integrator {i_type} requires the Ladruno fork build of OpenSees "
-        f"(fork-only) — the live build is stock openseespy, whose "
-        f"'integrator' command accepts an unknown type without error and "
-        f"leaves the previous integrator in place. Deck emission via "
-        f"ops.tcl(...) / ops.py(...) works on any build; only running the "
-        f"deck in-process needs the fork. On a stock build use Newmark / "
-        f"HHT / CentralDifference / ExplicitDifference instead."
-    )
-
-
 def _fork_chain_message(family: str, c_type: str) -> str:
     """The refusal of fork-only chain type ``c_type`` on a stock build."""
     if family == "constraints" and c_type == "LadrunoProjection":
         return _LADRUNO_PROJECTION_FORK_REQUIRED
     if family == "integrator":
-        return _fork_integrator_required(c_type)
+        return integrator_stock_message(c_type)
     return _fork_chain_required(family, c_type)
 
 
@@ -706,32 +698,11 @@ _STOCK_EQ_ROWS_LIVE = False
 #: Appended to every "needs the fork" refusal the live gates raise, since
 #: the gates read :class:`~apeGmsh.opensees._target.BackendInfo` (one
 #: signal, ``ladrunoBuild()``) and an older fork build fails it.
-_UNSTAMPED_FORK_NOTE = (
-    " A Ladruno fork build predating the ladrunoBuild stamp (fork PR #718, "
-    "2026-08-10) reads as stock here: rebuild the fork."
-)
+_UNSTAMPED_FORK_NOTE = UNSTAMPED_FORK_NOTE
 
-
-#: Raised by :meth:`LiveOpsEmitter.element` for ``TenNodeTetrahedron`` on a
-#: stock build. Upstream ``TenNodeTetrahedron::shp3d`` sets ``xsj = Jdet``
-#: where ``Jdet`` already carries the tetrahedral 1/6 (it is the element
-#: volume), and the Gauss weights sum to 1/6 again — so every volume
-#: integral, stiffness, mass, body force and hence every reaction, is exactly
-#: 6x too small. Every stock release through openseespy 3.8.0 has it, as does
-#: upstream master 93f7e8e58 (2026-09-25); the fork fixed it in PR #520
-#: (``ee942546c``, ``xsj = 6.0*Jdet``, 2026-07-07). Stock accepts the element
-#: and converges, so nothing else says so.
-_TET10_STOCK_DEFECT = (
-    "TenNodeTetrahedron is refused on stock OpenSees: upstream's element "
-    "applies the tetrahedral 1/6 volume factor twice, so its stiffness, "
-    "mass, body force and reactions are all exactly 6x too small (every "
-    "stock release through openseespy 3.8.0; upstream master as of "
-    "2026-09-25). It converges to that answer without a warning. The "
-    "Ladruno fork carries the fix (fork PR #520). On stock, mesh tet4 "
-    "(FourNodeTetrahedron) or hexahedra (stdBrick). "
-    "Deck emission via ops.tcl(...) / ops.py(...) works on any build."
-    + _UNSTAMPED_FORK_NOTE
-)
+#: The refusal text a deck's check prints too; the divergence roster cites it
+#: under this name.
+_TET10_STOCK_DEFECT = TET10_STOCK_MESSAGE
 
 
 def _tet10_volume_fixed(ops: Any) -> bool:
@@ -1594,8 +1565,8 @@ class LiveOpsEmitter:
         self._beam3d_load_targets().note_element(ele_type, tag)
         if self._reaches_engine():
             self._md_reset_watch().note_construction()
-        if is_membrane_wp208(ele_type, args) and not (
-                fork_build_has_membrane_wp208(self._backend().build)):
+        if is_membrane_wp208(ele_type, args) and not fork_build_passes(
+                MEMBRANE_WP208_GUARD, self._backend()):
             raise RuntimeError(MEMBRANE_WP208_MESSAGE)
         if (
             ele_type in _FORK_ONLY_ELEMENTS
@@ -1611,8 +1582,8 @@ class LiveOpsEmitter:
             and not _tet10_volume_fixed(self._ops)
         ):
             raise RuntimeError(_TET10_STOCK_DEFECT)
-        if is_asdshell_p_delta(ele_type, args) and not fork_build_has_c83(
-                self._backend().build):
+        if is_asdshell_p_delta(ele_type, args) and not fork_build_passes(
+                ASDSHELL_PDELTA_GUARD, self._backend()):
             raise RuntimeError(ASDSHELL_PDELTA_MESSAGE)
         self._ops.element(ele_type, tag, *args)
 
@@ -1789,25 +1760,25 @@ class LiveOpsEmitter:
 
     def eleLoad(self, *args: int | float | str) -> None:
         ndm = self._model_ndm if self._model_ndm is not None else 3
-        # A 3-D partial or trapezoidal -beamUniform needs a build measured
-        # to honour it on every element it reaches (stage_emit
+        # A 3-D partial or trapezoidal -beamUniform needs a build that
+        # promises (ladrunoSchema) or is measured to honour it on every
+        # element it reaches (stage_emit
         # Beam3dPartialLoadTargets): older builds drop or truncate it and
         # analyze still returns 0.  Checked before the call reaches the
         # interpreter.  On an element other than forceBeamColumn, stock and
         # an unstamped fork build answer no sha and refuse here.  On
-        # forceBeamColumn alone a fork build must be listed for it, and
+        # forceBeamColumn alone a fork build must promise it or be listed, and
         # stock must report a version that carries the fix (the stock gate
         # below, skipped inside a partition block, then still refuses
         # every partial form outside one).
         beam3d_guard = self._beam3d_load_targets().guard_for(args, ndm)
         if beam3d_guard is BEAM3D_PARTIAL_LOAD_GUARD and not (
-                fork_build_has_beam3d_partial_load(self._backend().build)):
+                fork_build_passes(beam3d_guard, self._backend())):
             raise RuntimeError(BEAM3D_PARTIAL_LOAD_MESSAGE)
         if beam3d_guard is FORCE_BEAM_PARTIAL_LOAD_GUARD:
             backend = self._backend()
             if backend.kind == "fork":
-                carries = fork_build_has_force_beam_partial_load(
-                    backend.build)
+                carries = fork_build_passes(beam3d_guard, backend)
             else:
                 carries = stock_version_has_force_beam_partial_load(
                     self._backend_version())

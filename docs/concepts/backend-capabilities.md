@@ -14,13 +14,16 @@ The short version:
 | **1** | stock `openseespy` | In-process solving: `ops.run()`, `ops.analyze()`, `ops.eigen()`, recording a run with `emit_default` |
 | **2** | the **Ladruno fork** build | The primitives listed under [The fork-only surface](#the-fork-only-surface) |
 
-!!! tip "Deck emission is never gated"
+!!! tip "You can write a deck without the backend it needs"
 
-    `ops.tcl(...)` and `ops.py(...)` write a runnable deck for **every**
-    primitive on **every** build, fork-only ones included. You can model
-    and emit on a laptop with stock openseespy — or with no OpenSees at
-    all — and run the deck on a machine that has the fork. Only the
-    *in-process* run (`ops.run()` / `ops.analyze()`) is gated.
+    `ops.tcl(...)` and `ops.py(...)` write the deck for every primitive,
+    fork-only ones included, whatever build you have installed. You can
+    model and emit on a laptop with stock openseespy — or with no OpenSees
+    at all — and run the deck on a machine that has the fork. The one
+    exception is a deck you pin to stock with
+    `OpenSeesTarget(mode="stock")`: a type that stock accepts and gets
+    wrong is refused before the file is written. See
+    [Decks](#decks).
 
 ## Which build am I on?
 
@@ -107,6 +110,37 @@ an error. The gates convert that into a refusal.
 A few stock behaviours are refused for the same reason even though nothing
 in them is fork-only. See [Stock engine defects](#stock-engine-defects).
 
+### Decks
+
+A deck runs where apeGmsh cannot see it, so it carries its own check. When
+the model has a type that stock accepts and gets wrong — a fork-only
+integrator, or `TenNodeTetrahedron` — the deck starts by asking the running
+binary for `ladrunoBuild`. On stock it stops there with the message the
+in-process run raises, before it builds anything. A streamed Tcl deck
+(`stream=True`) checks for a fork-only integrator just before its line; the
+model is built by then, but nothing is solved with that integrator. A model
+without such a type gets no check.
+
+The two dialects do not end the same way. A stopped `ops.py` deck exits
+with code 1. A stopped `ops.tcl` deck still exits with code **0**, because
+`OpenSees.exe` returns 0 after any Tcl error. In a batch or cluster script,
+look for the message in the log and do not trust the exit code.
+`ops.tcl(..., run=True)` does this for you and raises.
+
+Stock differs by dialect for the integrators too. `openseespy` accepts an
+unknown integrator with only a warning and solves with another one.
+`OpenSees.exe` stops at the line by itself, so there the check only gives
+you the reason sooner.
+
+If you know the deck is for stock, say so with
+`apeSees(fem, opensees=OpenSeesTarget(mode="stock"))`. Then `ops.tcl(...)`
+and `ops.py(...)` raise a `BridgeError` for those types and leave no file.
+A deck rebuilt from `model.h5` with `OpenSeesModel.from_h5(...).build(...)`
+follows the same rules, because the archive keeps the pinned mode.
+
+Every other fork-only type is left to the engine: stock stops at its line
+with an error of its own.
+
 ## The fork-only surface
 
 ### Elements
@@ -142,8 +176,9 @@ supports and diaphragm nodes) gets in-plane stiffness. An older build
 condenses the diaphragm onto the outer loop only. The diaphragm passes the
 constant-strain patch test from fork build `b6d3e3d2` on; on `c83ee812e` its
 in-plane stiffness reads about a quarter low. So the live route and every
-emitted deck refuse these options on a build not measured to carry
-`b6d3e3d2`.
+emitted deck refuse these options on a build that neither lists the
+`membraneDiaphragmOptions` capability in its `ladrunoSchema()` nor is
+measured to carry `b6d3e3d2`.
 
 ### Integrators
 
@@ -207,10 +242,14 @@ are unaffected and run on any build.
 These need fork build `c83ee812e` or later. `FORK_PIN`
 (`ladruno-v20261023`) carries it. An older build does not refuse what it
 cannot do: some features give a different answer, and one ends the
-process. No command marks these features, so apeGmsh checks the build by
-its `ladrunoBuild` sha, against the builds measured to carry `c83ee812e`.
-It refuses stock OpenSees and every other build, including an unmeasured
-newer one.
+process. No command marks these features. For the two that apeGmsh refuses,
+it asks the build whether its `ladrunoSchema()` lists the capability:
+`asdShellPDelta` for `-pDelta`, and `feastModalProperties` for
+`modalProperties` after `eigen -feast`. The second name does not promise that
+FEAST is compiled in: a build without MKL lists it and refuses `eigen -feast`
+itself. A build that carries the features but predates the names is accepted
+by its `ladrunoBuild` sha, against the builds measured to carry `c83ee812e`.
+Stock OpenSees and every other build are refused.
 
 - **`ASDShellQ4` / `ASDShellT3` `p_delta=True`** (`-pDelta`) adds the
   initial-stress stiffness of the current membrane forces, for gravity, then
@@ -375,8 +414,26 @@ with ops.pattern.Plain(series=ramp) as p:
 - `wall.time_step()` is a safe explicit step for the undamped blocks.
 - Finite elements beside blocks are not joined to them yet, and a model with
   blocks cannot be partitioned or replayed from `model.h5`.
-- A mesh that is not a regular quad grid is too soft: about 19% on right
-  triangles. Refining does not help.
+- Give the material's `G`. The mesher doubles the shear springs wherever blocks
+  form a grid, because blocks in a grid turn when it is sheared, and leaves them in a
+  single row, such as a column one block wide. This needs a Ladruno build with
+  `-gridShear` (nmorabowen/OpenSees#1430); an older one refuses it by name.
+- Keep `tau0` near `ft`. In uniform shear, blocks aligned with the load crack at
+  `tau0` and not at `ft`, and the bridge warns above 1.5 `ft`. Where a web in shear
+  governs, `Concrete(principal=True)` cracks a face when the principal tension of
+  the blocks beside it reaches `ft`. It is off by default: in shear panels with
+  `tau0 = 1.2 ft` it changed the peak by -6 to +11 %, and no physical test has been
+  compared yet. Apply the load in several steps, because the block stress is that
+  of the last step. This needs a build with `-principal`
+  (nmorabowen/OpenSees#1489), and the parallel builds refuse it.
+- `Concrete(GfII=...)` is the fracture energy in shear, `Gf` when left out.
+- Blocks so large that cracking would snap back are refused (`AEM.SNAP_BACK`). With
+  the concrete above the limit is 0.67 m in a grid and 0.33 m in a single row.
+  Refine the mesh, raise `GfII` or lower `tau0`.
+- Use four or more blocks across a member where shear matters. In shear, four are
+  3% too stiff, two are 12% and one is 20%. For one across, use quads, not
+  triangles. Courses of blocks offset by half a block are too stiff along the
+  course, by 25% for square blocks.
 
 Read block and interface results with `results.aem`.
 
@@ -424,16 +481,18 @@ with `ops.fix`.
 
 ## Stock engine defects
 
-Two stock OpenSees behaviours give a converged wrong answer with no warning,
-so the in-process run refuses them on a stock build. Both are fixed on the
-fork; deck emission is unaffected.
+Three stock OpenSees behaviours give a converged wrong answer with no
+warning. The in-process run refuses the first two on a stock build; the bridge
+writes around the third. All three are fixed on the fork.
 
 **`TenNodeTetrahedron` is 6× too soft.** Upstream's element applies the
 tetrahedral 1/6 volume factor twice, so its stiffness, mass, body force and
-reactions are all exactly 6× too small. That holds for every stock release
-through openseespy 3.8.0, and for upstream master as of 2026-09-25. The
-fork fixed it in PR #520. On stock, `ops.element.TenNodeTetrahedron` raises
-in the live run; mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
+reactions are all exactly 6× too small. That holds for releases 3.7.0
+through 3.8.0, openseespy 3.8.0 included. Upstream fixed it on its master
+branch on 2026-10-01, and the fork in PR #520. apeGmsh does not tell stock
+builds apart, so it refuses the element on all of them. On stock, `ops.element.TenNodeTetrahedron` raises
+in the live run, and a deck with it stops on a stock binary (see
+[Decks](#decks)); mesh tet4 (`FourNodeTetrahedron`) or hexahedra instead. A
 fork build without the `ladrunoBuild` stamp (older than 2026-08-10) reads
 as stock, so it is refused the same way; rebuild the fork.
 
@@ -447,6 +506,14 @@ process is exact. After it, the live emitter refuses to start another model
 in that process on a stock build. Restart the process (or the kernel), or
 run tied decks with `ops.tcl(run=True)` / `ops.py(run=True)`, which start
 a fresh one. The fork clears the rows (fork PR #312).
+
+**`ASDEmbeddedNodeElement` with three retained nodes is wrong off the
+horizontal.** The element computes the slave node's weights without its
+height, so they are right on a horizontal triangle and wrong on every other
+one. OpenSees 3.8.0 has this, and so do fork builds before commit `83e9ffd14`
+(nmorabowen/OpenSees#1491, 2026-12-24). `tie`, `tied_contact` and `embedded`
+give each such line a fourth retained node on every build (see
+[Constraints](constraints.md)). A line that you write by hand is not repaired.
 
 ## Install extras
 

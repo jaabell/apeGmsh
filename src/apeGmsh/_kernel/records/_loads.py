@@ -6,7 +6,7 @@ Records are solver-agnostic — any adapter (OpenSees, Abaqus,
 Code_Aster, …) can consume them.
 
 The corresponding pre-mesh :class:`LoadDef` definitions live in
-:mod:`apeGmsh.core.loads.defs`.
+:mod:`apeGmsh._kernel.defs.loads`.
 """
 from __future__ import annotations
 
@@ -43,9 +43,9 @@ class NodalLoadRecord(LoadRecord):
     ``"bernstein"`` — so the OpenSees bridge can warn when e.g. a
     Lagrange-consistent surface load is imported onto Bézier
     control-value elements (the TIMs T2 mechanism). ``None`` for every
-    basis-insensitive record: point loads, tributary lumping,
-    resultants, and the gravity/volume equal split (which is exact in
-    both bases for constant fields).
+    basis-insensitive record: point loads, tributary lumping (the
+    gravity/volume equal split included), resultants, and consistent
+    gravity/volume loads on degree-1 elements, where the bases coincide.
 
     ``source`` (#1338) is the ``kind`` of the pre-mesh definition the
     record was reduced from, one of

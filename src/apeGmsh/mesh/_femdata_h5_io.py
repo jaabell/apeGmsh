@@ -262,7 +262,7 @@ __all__ = [
 #:
 #: v2.21.0 (June 2026, ADR 0073 follow-up — fork contact persistence): additive
 #: — persists ``fem.elements.contacts`` (a list of :class:`ContactRecord`, the
-#: g.constraints.contact / g.constraints.mortar fork NTS/mortar interactions)
+#: g.constraints.contact fork NTS/mortar interactions)
 #: into a NEW dedicated ``/contacts`` group via ``contact_payload_dtype``.
 #: Previously these were dropped on the OpenSees deck zone with a one-time
 #: ``H5FeatureDeferredWarning`` and had NO neutral persistence, so a contact
@@ -356,7 +356,7 @@ __all__ = [
 #: bridge can warn when e.g. a Lagrange-consistent surface load is
 #: imported onto Bézier control-value elements (the TIMs T2
 #: mechanism); ``""`` decodes to ``None`` (basis-insensitive record:
-#: point / tributary / resultant / gravity equal split).
+#: point / tributary / resultant / degree-1 body force).
 #: Presence-probed on read (``"basis" in p.dtype.names``); a 2.27.x
 #: file lacks the column and decodes ``basis=None``.  Per ADR 0023's
 #: two-version reader window, readers tolerate 2.27.x and 2.28.x.

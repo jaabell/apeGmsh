@@ -279,3 +279,97 @@ ADR 0142's Slice 4 (viewer picking) is independent.
 
 The shear-spring rule (P5), shear cracking (P4), contact between blocks (ADR 310 S1-3), and converting
 finite elements to blocks during a run (Stage 2).
+
+## Amendment 1 (2026-12-23) — P5: shear stiffness
+
+**The mesher chooses between G and 2G, face by face.** A rigid block in a sheared grid turns by half the
+shear angle, so each face sees half of it and its springs need 2G. In a single row nothing makes the
+blocks turn, and G is right. The engine sees two blocks at a time and cannot tell which case it is in.
+A user switch would be wrong for a frame, where one-block columns meet a deeper joint.
+
+**Rule.** A face uses 2G if either of its two blocks has two bonded faces more than 45° apart, measured
+between their normals whatever the sign. Otherwise it uses G. Faces bonded without shared mesh nodes
+count. The design note first asked for a face at more than 45° to *this* one. That leaves the
+diagonals of right triangles at G inside a wall, and E 14% low at ν = 0. The rule above contains it and adds
+those faces.
+
+**Exactly 45° does not count,** and the code asks for 45.1°. A strip of right triangles has faces exactly
+45° apart, so without the tenth, rounding in the mesh coordinates would choose.
+
+**How it travels.** `BlockGraph.interface_grid` holds the choice. The element line carries `-gridShear`, and
+`INTERFACES/FLAGS` in Contract 1 adds 4 to the existing 2. `-G` stays the material's G and the engine
+doubles it (fork PR nmorabowen/OpenSees#1430). Dowels do not change. It is neither a user option nor a
+number to tune. `Blocks.time_step()` counts 2G on the same faces.
+
+**An older fork build refuses it.** It rejects the option by name in a deck and live, and the bits in the
+model file. It never runs with half the stiffness. A single row of blocks still runs on such a build.
+
+**G2 is now a gate:** E within 3% at ν = 0 and 6% at ν = 0.2. The `AEM.IRREGULAR_CELLS` warning of D2 is
+gone. Measured on the engine as modulus / its material's, on patches of 14 × 14 cells (Voronoi 16 × 16):
+
+| Cells | E_x, E_y at ν = 0 | E_x, E_y at ν = 0.2 | G_xy at ν = 0.2 |
+|---|---|---|---|
+| squares | 1.000, 1.000 | 1.000, 1.000 | 1.000 |
+| distorted quads | 1.019, 1.002 | 1.008, 0.992 | 1.036 |
+| right triangles | 1.010, 1.010 | 0.976, 0.976 | 1.068 |
+| irregular triangles | 1.028, 1.015 | 0.990, 0.977 | 1.089 |
+| equilateral triangles | 1.000, 1.000 | 0.952, 0.951 | 1.092 |
+| Voronoi polygons (rule only; the mesher takes no polygons) | 1.009, 1.003 | 0.982, 0.977 | 1.062 |
+
+A squat wall 8 blocks wide and as high sways 0.980 of Timoshenko.
+
+**Known limits, accepted:**
+
+- **A strip one cell wide made of equilateral triangles is about 3.2 times too stiff in shear.** Its
+  faces are 60° apart, so it gets 2G: its shear flexibility is 0.3125 of the exact one. G would give 0.625,
+  so no choice between the two is right. A strip of squares, which gets G, has 0.833.
+- **Courses offset by half a block are too stiff along the course.** The bed joints slip when the wall
+  stretches: E_x / E = 1 + 2 G a² / (4 E h²) for blocks of length a and height h, which is 1.25 at ν = 0
+  for a = h and 2.0 for a = 2h. With G it is 1.125 and 1.5, so this is not a P5 error.
+- **After the crossing faces open,** a grid becomes a set of rows, and 2G is too stiff there.
+- **The safe step is 0.62 to 0.80 of the exact limit** `2 / w_max` in the walls measured with three courses
+  or more, and 0.94 in a single row.
+
+## Amendment 2 (2026-12-25) — P4: cracking in shear
+
+**`Concrete(principal=True)` turns on the fork's principal-tension criterion (`-principal`, fork PR
+nmorabowen/OpenSees#1489). It is off by default,** by owner decision of 2026-12-24. `GfII` comes with it: the
+fracture energy in shear, `Gf` when it is left out.
+
+**What it changes.** Without it a face knows only its own tension and shear, and cracks on the straight line
+between `ft` and `tau0`. In uniform shear the answer then depends on how the blocks lie. With it a face also
+uses the stress of its two blocks, and cracks when their principal tension reaches `ft`. First crack
+in uniform shear, blocks of 0.10 m, `ft` = 2.5 MPa, exact answer 2.50 MPa:
+
+| Blocks | `tau0` | Without | `principal=True` |
+|---|---|---|---|
+| aligned with the load | 3 MPa | 3.00 MPa | 2.50 MPa |
+| aligned with the load | 6 MPa | 6.00 MPa | 2.50 MPa |
+| at 45° | 3 and 6 MPa | 2.50 MPa | 2.50 MPa |
+
+**Why it is off.** In a shear panel with the values the bridge writes (`tau0` = 3 MPa, residual shear 0.25,
+`GfII` = `Gf`), the option changes the peak by −6 to +11 %: 24 pairs of runs, over two block sizes, three
+layouts and four ways to load and join the panel. The panels give no reason to turn it on by default. No physical
+test has been compared yet, so this is one model against another.
+
+**A warning takes the place of a default.** `AEMShearStrengthWarning` comes once per material when the option is
+off and `tau0` is above 1.5 `ft`. It gives the two ways out: `tau0` near `ft`, or `principal=True` where a web in
+shear governs.
+
+**How it travels.** The element line ends its concrete options with `-gfII GfII` and `-principal Vi Vj`, the
+volumes (area times thickness) of the blocks of nodes i and j. In Contract 1, `INTERFACES/FLAGS` adds 8 with the
+dataset `INTERFACES/GF_II`, and 16 for `-principal`. A model that uses neither writes the same deck and
+file as before. A build from before either option refuses it by name.
+
+**`AEM.SNAP_BACK` is now the fork's limit,** for both laws and face by face. The bridge knew only tension,
+`2 E Gf / ft²`. Since nmorabowen/OpenSees#1473 the fork takes the least over every mix of tension and shear
+that can crack the face, so a deck could pass here and be refused there. The concrete of the
+examples snaps back from 0.96 m in tension alone, but from 0.67 m in a grid and 0.33 m in a single row. The bridge
+uses the fork's formula, sampling and margin of 1e-9, and a live test puts faces on both sides of it.
+
+**Known limits, accepted:**
+
+- **The block stress is that of the last step,** and zero in the first. Apply the load in several steps.
+- **Parallel builds refuse `-principal`,** because a block on a partition boundary would miss faces. The bridge
+  already refuses partitioned AEM models.
+- **`FORK_PIN` does not have the option yet,** so the nightly fork lane skips its tests.

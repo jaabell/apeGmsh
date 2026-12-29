@@ -1,6 +1,6 @@
 """apeGmsh.mesh._constraint_resolver — Broker-layer constraint resolution.
 
-Converts pre-mesh :class:`~apeGmsh.core.constraints.defs.ConstraintDef`
+Converts pre-mesh :class:`~apeGmsh._kernel.defs.constraints.ConstraintDef`
 intents into resolved
 :class:`~apeGmsh.mesh.records._constraints.ConstraintRecord` objects
 by attaching mesh data (node tags, coordinates, connectivity) and
@@ -23,12 +23,17 @@ from ._geom import (
     _shape_tri3,
     _shape_tri6,
 )
-from ._resolver import ConstraintResolver, collapse_periodic_pairs
+from ._resolver import (
+    ConstraintResolver,
+    collapse_periodic_pairs,
+    not_host_nodes,
+)
 
 
 __all__ = [
     "ConstraintResolver",
     "collapse_periodic_pairs",
+    "not_host_nodes",
     "SHAPE_FUNCTIONS",
     "_SpatialIndex",
     "_project_point_to_face",

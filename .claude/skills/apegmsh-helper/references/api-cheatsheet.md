@@ -281,7 +281,7 @@ else lives in sub-composites: `generation`, `sizing`, `field`,
 ```
 generate(dim=3)        set_order(order)   # 1 or 2
 refine()               optimize(method="Netgen", dim=-1)
-set_algorithm(algo)    set_algorithm_by_physical(pg_name, algo, *, dim=None)
+set_algorithm(tag, algo, *, dim=2)   # tag: int, label or PG name; dim=3 is global
 ```
 `Algorithm2D` / `Algorithm3D`: `from apeGmsh import Algorithm2D, Algorithm3D`.
 
@@ -581,6 +581,19 @@ for `embedded`) — **except** `node_to_surface*`, which take bare
 `master`/`slave`. These now EMIT (see note below), so declare them once —
 don't hand-write the deck.
 
+A target gives the nodes of its own elements and no others, embedded lines,
+walls and points included, before and after `partition()`,
+`remove_duplicate_nodes()` and `crack()`. This holds for `g.constraints`,
+`g.embed` and `g.reinforce`. An entity without elements warns
+(`TargetWithoutElementsWarning`) where nodes are needed, and raises where
+elements are needed or the mesh is partitioned. One exception: a slave **curve**
+of `contact`, `contact_plane` or `interface` leaves out a node that Gmsh puts on
+another entity. That is meant for curves built by hand, but such a slave curve
+also misses, without a warning, a corner after `remove_duplicate_nodes()` or
+`crack()`, and an end in a mesh without recorded curve ends (`.msh` 2.2, STKO
+import).
+<!-- verified: tests/test_target_nodes_constraints.py::test_a_verb_binds_the_nodes_of_the_targets_elements -->
+
 ```
 equal_dof(master_label, slave_label, *, master_entities=None, slave_entities=None, dofs=None)
 periodic(master_label, slave_label, *, axis="x"|"y"|"z", dofs=None, tolerance=1e-6)
@@ -597,7 +610,9 @@ rigid_body(master_label, slave_label, *, dofs=None)
 tie(master_label, slave_label, *, ..., tolerance=1.0, stiffness="auto", enforce="penalty",
     control=None, method="collocation"|"mortar", outward=None)   # method= ADR 0086
 tied_contact(master_label, slave_label, *, ..., stiffness="auto", enforce="penalty", control=None)
-embedded(host_label, embedded_label, *, tolerance=1.0, stiffness="auto")
+embedded(host_label, embedded_label, *, tolerance=0.0, stiffness="auto")
+#   tolerance = barycentric excess allowed; 0.0 = strictly inside (a node on a host
+#   face passes). An off-host node raises ValueError; widen it only on purpose.
 #   stiffness="auto" (default) resolves at emit: K = 1e3·E_host·L_char from the
 #   declared element materials — fails loud (BridgeError) if no material with .E
 #   touches the master nodes. A NUMBER is unit-sensitive (the old 1e18 default
@@ -629,7 +644,6 @@ interface(master, slave, *, normal, tangential, thickness, tolerance=1e-6, slave
 #   normal=NormalLaw(kind="ent"|"epp_gap"|"elastic", k_per_area, tau_b_n=None, gap=None)
 #   tangential=TangentialLaw(kind="epp"|"elastic", k_per_area, tau_b=None)
 #   from apeGmsh import NormalLaw, TangentialLaw
-mortar(master_label, slave_label, *, eps_n="auto", outward, ...)   # DEPRECATED alias → contact(formulation="mortar", tie=True)
 
 # Fork coupling elements (RBE2 / RBE3) — shared control knobs:
 kinematic_coupling(master_label, slave_label, *, master_point=(0,0,0), dofs=None,   # RBE2 → LadrunoKinematicCoupling (tag 33012)
@@ -707,9 +721,9 @@ mesh, `kn` required; use it for a rigid floor/wall. Staged-partitioned
 `contact_plane` fails loud (#768). `g.embed(host, nodes, *, k=, k_alpha=,
 enforce="penalty"|"al", explicit=False, dtcr=, staged=True, ...)` is a
 node-to-host embed tie (`LadrunoEmbeddedNode`). All **emit on any build but
-run only on the Ladruno fork**. `mortar()` is now a deprecated alias
-delegating to `contact(formulation="mortar", tie=True)` (emits
-`DeprecationWarning`; `outward=` is **required**). Contact records persist to
+run only on the Ladruno fork**. A mortar mesh-tie is
+`contact(formulation="mortar", tie=True, outward=...)` (`outward=` is
+**required**; there is no `mortar()` verb). Contact records persist to
 the neutral `model.h5` (`/contacts`, base schema 2.21.0; `cell` 2.23.0,
 edge-edge fields 2.25.0); contact planes to `/contact_planes` (2.24.0); embed
 ties to `/embed_ties` (2.22.0).
@@ -768,7 +782,7 @@ both "not in contact" and "no engine", so gate on `info.total_contacts` and
 mortar-only model reads `n_contacts == 0` (measured, fork `b17e8bd82`); and a
 released **3D** pair reports its last-active force forever (known deferred fork
 defect; the 2D lane has the fix).
-`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane), :2865 (mortar); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
+`# src/apeGmsh/core/ConstraintsComposite.py:624 (contact), :989 (contact_plane); EmbedmentsComposite.py:129 (embed); _kernel/geometry/_boundary_chain.py (2D chain + winding)`
 
 **Interface springs (ADR 0093) — the only NON-BOND in `g.constraints`.**
 `interface()` emits one **stock-OpenSees** `zeroLength` per coincident
@@ -824,7 +838,9 @@ with g.loads.case("dead"):            # context manager groups defs
 point.force(target, force, *, pg=None, label=None, tag=None, name=None)
 point.moment(target, moment, *, ...)
 point.force_closest(xyz, force, *, within=None, tol=None, ...)   point.moment_closest(xyz, moment, ...)
-line(target, *, magnitude=None, direction=(0,0,-1), q_xyz=None, span=(0.0,1.0), reduction=, target_form=, ...)   # target_form="element" accepts span=(aL, bL) & (q_a, q_b)
+line(target, *, magnitude=None, direction=(0,0,-1), q_xyz=None, span=(0.0,1.0), along=None, reduction=, target_form=, ...)
+    # target_form="element" accepts span=(aL, bL) & (q_a, q_b), both measured along the line (one curve), not per mesh element.
+    # lines of the target that touch raise until along="each" | "chain" (one open path, one direction)
 surface.pressure(target, magnitude, *, reduction=, target_form=, ...)   # scalar × face normal
 surface.traction(target, vector, *, reduction=, target_form=, ...)      # free global vector / area
 surface.shear(target, vector, *, reduction=, name=None)                 # strict in-plane (tangent); nodal-only
@@ -851,10 +867,44 @@ case(name)   by_case(name)   cases()
 ## `g.masses` — mass definitions (resolved into `fem.nodes.masses`)
 
 ```
-point(target, *, mass, pg=None, label=None, tag=None, name=None)
-line(target, *, mass_per_length, density, ...)
-surface(target, *, density, thickness=None, ...)     volume(target, *, density, ...)
+point(target, *, mass, rotational=None, dofs=None, reduction="lumped", name=None)   # mass at EACH node of the target
+line(target, *, linear_density, ...)      # mass per unit length
+surface(target, *, areal_density, ...)    # mass per unit area: rho * t for a shell
+volume(target, *, density, ...)           # mass per unit volume
+# all four take pg= / label= / tag= in place of target; line / surface / volume also take point's other keywords
 ```
+
+`line`, `surface` and `volume` refuse a mesh selection, node set or element set
+(`ValueError` at `get_fem_data`). `point` accepts one.
+<!-- verified: tests/test_masses_mesh_selection_refuse.py::test_a_distributed_mass_refuses_a_selection -->
+
+**The mass of a rigid part whose nodes have six DOFs** (shells, not solids).
+Give the part no distributed mass and no `rho`. One node at its centre of mass
+carries its mass and inertia, and the part's nodes are tied to that node in all
+six DOFs:
+
+```python
+g.model.geometry.add_point(xc, yc, zc, label="Hub")         # a geometry point, not g.decouple_node
+g.constraints.rigid_body("Hub", "Slab")
+g.masses.point("Hub", mass=M, rotational=(Ixx, Iyy, Izz))
+# ... mesh, fem = g.mesh.queries.get_fem_data(...)
+ops.model(ndm=3, ndf=6)                                     # gives the hub its six DOFs
+ops.mass_from_model()
+```
+<!-- verified: tests/test_derived_rotational.py::test_rigid_slab_recipe -->
+
+A rigid part of **solid** elements takes `g.masses.volume`, not this recipe. The
+bridge refuses `rigid_body` on three-DOF nodes, and `node_to_surface` leaves the
+hub loose from the part under the default `Transformation` handler (zero
+frequencies). On a block of `n` equal hexahedra along each side, `volume` makes
+the rotary inertia `1 + 2/n**2` times the exact one: refine until that is small.
+<!-- verified: tests/test_derived_rotational.py::test_rigid_solid_takes_plain_mass -->
+
+`rotational=` holds Ixx, Iyy and Izz about the global axes through the node. A
+part turned away from those axes also has products of inertia, which a nodal
+mass cannot carry: its rotation frequencies are then not exact.
+`derive_rotational` on `surface` / `volume` is removed: any value other than
+`False` raises.
 
 ## `g.mesh_selection` — post-mesh selection sets
 
@@ -914,6 +964,7 @@ with ops.pattern.Plain(series=ts) as p:             # or UniformExcitation
     p.from_model("dead")                            # import a g.loads.case into the deck (nodal + element loads + non-zero sp)
     p.load(*, pg=None, node=None, forces)           # + ad-hoc bridge-authored nodal load
     p.beam_uniform(*, pg=None, label=None, ele=None, wy=0.0, wz=None, wx=0.0, span=None, aL=0.0, bL=1.0)
+                                                    #   span / (a, b) are PER ELEMENT; along a girder with several elements use g.loads.line
     p.surface_load(*, pg=None, label=None, ele=None)
     p.self_weight(*, pg=None, label=None, ele=None, wx=0.0, wy=0.0, wz=None)
     p.sp(*, pg=None, node=None, dof, value)
@@ -993,6 +1044,7 @@ ops.tcl(path, run=True, bin="...OpenSees.exe")     # bin= > target.binary > $OPE
 ops.py(path,  run=True, python="...python.exe")    # python= > target.python > $OPENSEES_VENV > which > sys.executable
 # binary/python INERT for live run/analyze/eigen (can't swap import openseespy);
 # require_fork=True asserts the LIVE build is the fork, failing loud at run().
+# mode="stock": ops.tcl/ops.py refuse TenNodeTetrahedron + fork-only integrators; else the deck checks for the fork.
 # A target is NOT a fork switch — fork features stay gated at point of use; branch on ops.capabilities().
 ```
 `# src/apeGmsh/opensees/apesees.py:4463 (tcl), :4524 (py), :4592 (h5), :4578 (run)`
@@ -1084,7 +1136,7 @@ Gmsh code (`4`), or Gmsh name (`"Tetrahedron 4"`).
 | 8    | Line 3 (quad)  | —       | demote via `split_higher_order_lines` |
 | 9    | Triangle 6     | `tri6`  | `SixNodeTri`, `BezierTri6` (Ladruno fork) |
 | 10   | Quad 9         | `quad9` | — |
-| 11   | Tetrahedron 10 | `tet10` | `TenNodeTetrahedron`, `BezierTet10` (Ladruno fork) |
+| 11   | Tetrahedron 10 | `tet10` | `TenNodeTetrahedron` (right only on the fork: stock 3.7.0 to 3.8.0 are 6x too soft, and every stock build is refused), `BezierTet10` (Ladruno fork) |
 
 Confirm availability with `fem.info.types` or
 `fem.elements.type_table()` before filtering.
